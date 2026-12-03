@@ -7,7 +7,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
-  DEGRADE_TEXT, SUPPORTED_LANGS, TARGET_TEXT, langOf, budgetNotice, tokenRefusedNotice,
+  DEGRADE_TEXT, SUPPORTED_LANGS, TARGET_TEXT, langOf, budgetNotice, tokenRefusedNotice, refusalNotice,
 } = require('../../server/prompt/notices');
 
 // Recorded before the names became branding data, with a limit of 7.5.
@@ -55,6 +55,21 @@ test('a refused Home Assistant token is explained in every supported language, w
     assert.ok(!/claude/i.test(text), lang);
   }
   assert.equal(tokenRefusedNotice('xx', 401), tokenRefusedNotice('en', 401));
+});
+
+test('a refused Home Assistant certificate is explained in every supported language, with both fixes', () => {
+  const texts = new Set();
+  for (const lang of SUPPORTED_LANGS) {
+    const text = refusalNotice(lang, { reason: 'core-certificate-refused' });
+    assert.ok(text.includes('/ssl'), lang);
+    assert.ok(text.includes('core_certificate_sha256'), lang);
+    assert.ok(!/claude/i.test(text), lang);
+    texts.add(text);
+  }
+  assert.equal(texts.size, SUPPORTED_LANGS.size, 'one text per language');
+  assert.equal(refusalNotice('xx', { reason: 'core-certificate-refused' }), refusalNotice('en', { reason: 'core-certificate-refused' }));
+  // The token's refusal is the token's notice.
+  assert.equal(refusalNotice('uk', { reason: 'ha-token-refused', status: 401 }), tokenRefusedNotice('uk', 401));
 });
 
 test('the device-lookup notices cover every supported language', () => {

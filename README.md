@@ -250,8 +250,9 @@ certificate:
 - `enforce`: the connection is refused before a byte of the request, and so
   before the Home Assistant token, is sent. The refusal is logged as an error
   with the fingerprint and raised as a notification; the agent's Home Assistant
-  tools fail with `core certificate refused` until the certificate is trusted
-  through the pin or `/ssl`. Any value other than `warn` or `enforce` is logged
+  tools fail with `core certificate refused`, and a read ends degraded with the
+  reason `core-certificate-refused`, until the certificate is trusted through the
+  pin or `/ssl`. Any value other than `warn` or `enforce` is logged
   as an error and enforced.
 
 In either mode, a certificate that cannot be judged at all is refused, and the
@@ -571,7 +572,15 @@ stream had already sent text. A stream stops sending text once the token is
 refused. When text went out before the run ended degraded, the `done` line
 carries `partial: true`: that text was an incomplete answer, and `done.text`
 (the apology or the notice) is to be shown after it. `partial` is absent
-otherwise. Writes are unaffected: they run no model and
+otherwise. `core-certificate-refused` means the add-on refused Home Assistant's certificate
+(`core_certificate_check` is `enforce`) during that read, or when it looked up the
+devices the answer names, so nothing was sent to Home Assistant. It is handled as
+`ha-token-refused` is: whatever the model wrote is not passed through, `text`
+says the certificate was refused and how to trust it (keep it under `/ssl` or pin
+it with `core_certificate_sha256`, after checking it is yours), in the request's
+language; the run is never retried, it is `chat_health.last_reason`, and it counts
+as degraded even when a stream had already sent text.
+Writes are unaffected: they run no model and
 report Home Assistant's own reason per action.
 
 `GET /api/status` publishes `auth`, whether the agent is still signed in, without

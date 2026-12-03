@@ -26,6 +26,7 @@ useAdapter(adapter, branding);
 const { startCoreRelay } = require('../../server/prompt/core-relay');
 const { resolveAnswer, createResolver, identity } = require('../../server/prompt/targets');
 const { createPromptApp } = require('../../server/prompt/server');
+const { CERT_REFUSED } = require('../../server/prompt/core-trust');
 const { buildRedactor } = require('../../server/prompt/security');
 
 // The home. `exposed: false` is an entity Home Assistant does not share with Assist.
@@ -640,4 +641,25 @@ test('a resolution refused at its deadline asks nothing more', async () => {
   answerFirst();
   await new Promise(setImmediate);
   assert.deepEqual(asked, ['Hall']);
+});
+
+// A device lookup comes after the run, so the run's own mark cannot say it; the
+// lookup's error does. A lookup refused for Home Assistant's certificate ends the
+// read under that reason with its notice, never as "could not look the devices up".
+test('a device lookup refused for the certificate ends the read under core-certificate-refused', async () => {
+  const refused = async () => { throw Object.assign(new Error('core certificate refused'), { code: CERT_REFUSED }); };
+  const lookupFor = () => ({
+    memoryHold: () => ({ take: () => true, release: () => {} }),
+    live: refused, liveDomain: refused, exposed: refused, aliases: refused, states: refused,
+  });
+  const body = await ask(lookupFor, proposalOf(intent(['Sandbox Test Lamp'])));
+  assert.equal(body.proposal, null);
+  assert.equal(body.degraded, true);
+  assert.equal(body.reason, 'core-certificate-refused');
+  assert.match(body.text, /refused Home Assistant's certificate/);
+  const lines = await ask(lookupFor, proposalOf(intent(['Sandbox Test Lamp'])), { stream: true, streamed: 'Turning it off?' });
+  const done = lines.at(-1);
+  assert.equal(done.type, 'done');
+  assert.equal(done.reason, 'core-certificate-refused');
+  assert.equal(done.proposal, null);
 });
