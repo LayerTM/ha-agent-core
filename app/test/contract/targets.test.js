@@ -26,6 +26,7 @@ useAdapter(adapter, branding);
 const { startCoreRelay } = require('../../server/prompt/core-relay');
 const { resolveAnswer, createResolver, identity } = require('../../server/prompt/targets');
 const { createPromptApp } = require('../../server/prompt/server');
+const { CERT_REFUSED } = require('../../server/prompt/core-trust');
 const { buildRedactor } = require('../../server/prompt/security');
 
 // The home. `exposed: false` is an entity Home Assistant does not share with Assist.
@@ -492,7 +493,7 @@ test('every lookup is recorded against its run', async () => {
 
 // --- through the prompt API ---------------------------------------------------------
 
-async function ask(lookupFor, proposal, { stream = false, streamed = null } = {}) {
+async function ask(lookupFor, proposal, { stream = false, streamed = null, health = null } = {}) {
   const app = createPromptApp({
     token: 'contract-token-0123456789abcdef',
     claudeBin: path.join(TMP, 'none'),
@@ -518,8 +519,17 @@ async function ask(lookupFor, proposal, { stream = false, streamed = null } = {}
       headers: { 'content-type': 'application/json', authorization: 'Bearer contract-token-0123456789abcdef' },
       body: JSON.stringify({ prompt: 'turn off the lamp', mode: 'read', language: 'en', ...(stream ? { stream: true } : {}) }),
     });
-    if (!stream) return await res.json();
-    return (await res.text()).split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    const answer = stream
+      ? (await res.text()).split('\n').filter(Boolean).map((line) => JSON.parse(line))
+      : await res.json();
+    // What /api/status says about the chat after this one read, when asked for.
+    if (health) {
+      const status = await fetch(`http://127.0.0.1:${server.address().port}/api/status`, {
+        headers: { authorization: 'Bearer contract-token-0123456789abcdef' },
+      });
+      health((await status.json()).chat_health);
+    }
+    return answer;
   } finally {
     server.closeAllConnections();
     server.close();
@@ -640,4 +650,31 @@ test('a resolution refused at its deadline asks nothing more', async () => {
   answerFirst();
   await new Promise(setImmediate);
   assert.deepEqual(asked, ['Hall']);
+});
+
+// A device lookup comes after the run, so the run's own mark cannot say it; the
+// lookup's error does. A lookup refused for Home Assistant's certificate ends the
+// read under that reason with its notice, never as "could not look the devices up".
+test('a device lookup refused for the certificate ends the read under core-certificate-refused', async () => {
+  const refused = async () => { throw Object.assign(new Error('core certificate refused'), { code: CERT_REFUSED }); };
+  const lookupFor = () => ({
+    memoryHold: () => ({ take: () => true, release: () => {} }),
+    live: refused, liveDomain: refused, exposed: refused, aliases: refused, states: refused,
+  });
+  let chat;
+  const body = await ask(lookupFor, proposalOf(intent(['Sandbox Test Lamp'])), { health: (h) => { chat = h; } });
+  // One read, one record: a failure, never also a success.
+  assert.equal(chat.recent, 1);
+  assert.equal(chat.degraded, 1);
+  assert.equal(chat.consecutive_ok, 0);
+  assert.equal(chat.last_reason, 'core-certificate-refused');
+  assert.equal(body.proposal, null);
+  assert.equal(body.degraded, true);
+  assert.equal(body.reason, 'core-certificate-refused');
+  assert.match(body.text, /refused Home Assistant's certificate/);
+  const lines = await ask(lookupFor, proposalOf(intent(['Sandbox Test Lamp'])), { stream: true, streamed: 'Turning it off?' });
+  const done = lines.at(-1);
+  assert.equal(done.type, 'done');
+  assert.equal(done.reason, 'core-certificate-refused');
+  assert.equal(done.proposal, null);
 });

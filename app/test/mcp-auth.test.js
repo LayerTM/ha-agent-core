@@ -284,19 +284,19 @@ test('a refusal is attributed to the run whose bearer met it, and ends with that
   await withRelay({}, async (relay) => {
     const refused = relay.issue('run-refused', { basenames: ['GetLiveContext'] });
     const other = relay.issue('run-other', { basenames: ['GetLiveContext'] });
-    assert.equal(relay.tokenRefusal('run-refused'), null, 'nothing has been refused yet');
+    assert.equal(relay.refusal('run-refused'), null, 'nothing has been refused yet');
     const res = await fetch(`${relay.url}/api/mcp`, {
       method: 'POST',
       headers: { authorization: `Bearer ${refused}`, 'content-type': 'application/json', accept: 'application/json' },
       body: '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}',
     });
     assert.equal(res.status, 401);
-    assert.equal(relay.tokenRefusal('run-refused'), 401);
-    assert.equal(relay.tokenRefusal('run-other'), null, 'another run is not marked');
+    assert.deepEqual(relay.refusal('run-refused'), { reason: 'ha-token-refused', status: 401 });
+    assert.equal(relay.refusal('run-other'), null, 'another run is not marked');
     relay.revoke(other);
-    assert.equal(relay.tokenRefusal('run-refused'), 401, 'revoking another bearer leaves the mark');
+    assert.deepEqual(relay.refusal('run-refused'), { reason: 'ha-token-refused', status: 401 }, 'revoking another bearer leaves the mark');
     relay.revoke(refused);
-    assert.equal(relay.tokenRefusal('run-refused'), null, 'the mark ends with its run');
+    assert.equal(relay.refusal('run-refused'), null, 'the mark ends with its run');
   });
 });
 
@@ -310,13 +310,13 @@ test('an accepted answer marks no run, and a 403 is recorded as 403', async () =
       body: '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}',
     });
     assert.equal((await post()).status, 200);
-    assert.equal(relay.tokenRefusal('run-fine'), null);
+    assert.equal(relay.refusal('run-fine'), null);
     answer = 403;
     assert.equal((await post()).status, 403);
-    assert.equal(relay.tokenRefusal('run-fine'), 403);
+    assert.deepEqual(relay.refusal('run-fine'), { reason: 'ha-token-refused', status: 403 });
     answer = 503;
     assert.equal((await post()).status, 503);
-    assert.equal(relay.tokenRefusal('run-fine'), 403, 'an unrelated error does not clear it');
+    assert.deepEqual(relay.refusal('run-fine'), { reason: 'ha-token-refused', status: 403 }, 'an unrelated error does not clear it');
   });
 });
 

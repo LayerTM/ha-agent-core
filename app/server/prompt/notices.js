@@ -55,6 +55,27 @@ const tokenRefusedNotice = (lang, status) => ({
   hu: `A Home Assistant elutasította a bővítmény tokenjét (${status}) — ellenőrizd a tokent a bővítmény beállításaiban, és hogy a felhasználója rendszergazda-e, ha a Model Context Protocol Server ezt megköveteli.`,
 }[lang] || tokenRefusedNotice('en', status));
 
+// What a read says when the add-on refused Home Assistant's certificate during it
+// (core-trust.js): nothing was sent, and the two ways to trust it, after checking
+// it, are the ones the add-on's notification gives with the fingerprint.
+const certificateRefusedNotice = (lang) => ({
+  en: "The add-on refused Home Assistant's certificate, so nothing was sent to Home Assistant — first check that the certificate is yours (the add-on's notification shows its fingerprint), then keep it under /ssl or pin it with the add-on option core_certificate_sha256.",
+  uk: 'Додаток відхилив сертифікат Home Assistant, тож до Home Assistant нічого не надіслано — спершу перевір, що це твій сертифікат (його відбиток є у сповіщенні додатка), потім поклади його в /ssl або закріпи опцією додатка core_certificate_sha256.',
+  pl: 'Dodatek odrzucił certyfikat Home Assistant, więc nic nie zostało wysłane do Home Assistant — najpierw sprawdź, czy to twój certyfikat (jego odcisk jest w powiadomieniu dodatku), potem umieść go w /ssl albo przypnij opcją dodatku core_certificate_sha256.',
+  de: 'Das Add-on hat das Zertifikat von Home Assistant abgelehnt, daher wurde nichts an Home Assistant gesendet — prüfe zuerst, ob es dein Zertifikat ist (die Benachrichtigung des Add-ons zeigt seinen Fingerabdruck), lege es dann unter /ssl ab oder pinne es mit der Add-on-Option core_certificate_sha256.',
+  fr: "Le module a refusé le certificat de Home Assistant, donc rien n'a été envoyé à Home Assistant — vérifie d'abord que c'est ton certificat (la notification du module montre son empreinte), puis place-le sous /ssl ou épingle-le avec l'option du module core_certificate_sha256.",
+  es: 'El add-on rechazó el certificado de Home Assistant, así que no se envió nada a Home Assistant — primero comprueba que es tu certificado (la notificación del add-on muestra su huella), luego guárdalo en /ssl o fíjalo con la opción del add-on core_certificate_sha256.',
+  it: "L'add-on ha rifiutato il certificato di Home Assistant, quindi non è stato inviato nulla a Home Assistant — prima verifica che sia il tuo certificato (la notifica dell'add-on ne mostra l'impronta), poi mettilo in /ssl o fissalo con l'opzione dell'add-on core_certificate_sha256.",
+  pt: 'O add-on recusou o certificado do Home Assistant, por isso nada foi enviado ao Home Assistant — verifica primeiro se é o teu certificado (a notificação do add-on mostra a sua impressão digital), depois guarda-o em /ssl ou fixa-o com a opção do add-on core_certificate_sha256.',
+  nl: 'De add-on heeft het certificaat van Home Assistant geweigerd, dus er is niets naar Home Assistant verzonden — controleer eerst of het jouw certificaat is (de melding van de add-on toont de vingerafdruk), bewaar het daarna onder /ssl of pin het met de add-on-optie core_certificate_sha256.',
+  hu: 'A bővítmény elutasította a Home Assistant tanúsítványát, ezért semmi sem lett elküldve a Home Assistantnak — először ellenőrizd, hogy a te tanúsítványod-e (a bővítmény értesítése mutatja az ujjlenyomatát), majd tedd a /ssl alá, vagy rögzítsd a bővítmény core_certificate_sha256 beállításával.',
+}[lang] || certificateRefusedNotice('en'));
+
+/** The text of a read ended by a refusal a person has to fix (core-relay.js upstreamRefusal). */
+const refusalNotice = (lang, refusal) => (refusal.reason === 'ha-token-refused'
+  ? tokenRefusedNotice(lang, refusal.status)
+  : certificateRefusedNotice(lang));
+
 // Why a device the model named did not become a proposal (targets.js), one
 // sentence per name. Quoted names are the model's own words for the device.
 const TARGET_TEXT = {
@@ -136,4 +157,4 @@ const targetNotice = (lang, problems) => {
   )).join(' ');
 };
 
-module.exports = { DEGRADE_TEXT, SUPPORTED_LANGS, langOf, budgetNotice, tokenRefusedNotice, targetNotice, TARGET_TEXT };
+module.exports = { DEGRADE_TEXT, SUPPORTED_LANGS, langOf, budgetNotice, tokenRefusedNotice, refusalNotice, targetNotice, TARGET_TEXT };

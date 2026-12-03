@@ -19,6 +19,13 @@ uses [Semantic Versioning](https://semver.org/).
   relay answers `502 core certificate refused`. Any other value of the option,
   text or not, is logged as an error and enforced. In either mode, a certificate
   that cannot be judged is refused and logged as an error.
+- The read reason `core-certificate-refused`: a read during which the add-on
+  refused Home Assistant's certificate, or whose device lookup it refused, ends
+  degraded under that reason, never retried, with a notice in the request's
+  language saying nothing was sent and how to trust the certificate. Whatever the
+  model wrote about the failed connection is not passed through. It is
+  `chat_health.last_reason` and in the audit line like `ha-token-refused`, and
+  the two refusals share one path.
 - A certificate file under `/ssl` may hold a single DER certificate as well as
   PEM certificates.
 

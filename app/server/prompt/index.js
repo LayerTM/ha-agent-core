@@ -354,7 +354,7 @@ async function start() {
     haMcpAuth: relay ? () => relay.mcpAuth() : () => null,
     probeHa: relay ? () => relay.probeAuth() : async () => null,
     // Whether Home Assistant refused a run's own token, and with what status.
-    tokenRefusal: relay ? (runId) => relay.tokenRefusal(runId) : () => null,
+    refusal: relay ? (runId) => relay.refusal(runId) : () => null,
     // Whether the audit log is still being written, asked at the moment a
     // request is about to act: an action that cannot be recorded is refused.
     auditState: () => auditSink.state(),

@@ -16,8 +16,9 @@ const {
 } = require('./security');
 const { adapter, branding, REFUSED_CREDENTIALS } = require('../adapter-contract');
 const {
-  langOf, DEGRADE_TEXT, budgetNotice, tokenRefusedNotice, targetNotice,
+  langOf, DEGRADE_TEXT, budgetNotice, refusalNotice, targetNotice,
 } = require('./notices');
+const { upstreamRefusal } = require('./core-relay');
 const { resolveAnswer, entityIdsIn } = require('./targets');
 const { createHistoryStore } = require('./history');
 const { webGrant } = require('./web');
@@ -602,6 +603,17 @@ function resolveChatModel({ surface, vision, models }) {
   return model;
 }
 
+// The failed outcome of a read that met a refusal only a person can fix
+// (core-relay.js upstreamRefusal): whatever the model wrote is a guess.
+function refusedOutcome(refusal, ran) {
+  return {
+    status: 'error', reason: refusal.reason, refusal,
+    message: refusal.reason === 'ha-token-refused'
+      ? `Home Assistant refused the token (${refusal.status})` : "the add-on refused Home Assistant's certificate",
+    numTurns: ran.numTurns, toolsUsed: ran.toolsUsed,
+  };
+}
+
 // What a chat request spent, as the audit line states it: the tokens of every
 // attempt per model, then the cost of every attempt. These two fields are the
 // one record of chat spend — ha-usage reads chat tokens and cost from them only.
@@ -648,9 +660,10 @@ function createPromptApp({
   // and resolves to the same answer as `haMcpAuth`. A warm session's turn makes no
   // request that could show a change, so a read is offered to one only after this.
   probeHa = async () => null,
-  // The status Home Assistant refused a run's token with, or null (asked while
-  // the run's bearer is still live, i.e. before endRun).
-  tokenRefusal = (_runId) => null,
+  // The refusal a run's own requests met (core-relay.js upstreamRefusal: the
+  // token, or Home Assistant's certificate), or null; asked while the run's
+  // bearer is still live, i.e. before endRun.
+  refusal = (_runId) => null,
   model, voiceModel = '', cameraModel = '',
   dailyBudgetUsd = 0,
   coreRelayUrl = '',
@@ -1277,9 +1290,10 @@ function createPromptApp({
           'X-Accel-Buffering': 'no',
         });
         onText = (fullText) => {
-          // Once Home Assistant has refused this run's token, whatever the model
-          // goes on to write is a guess: nothing more of it ships.
-          if (tokenRefusal(runId) !== null) return;
+          // Once this run met a refusal (its token, or Home Assistant's
+          // certificate), whatever the model goes on to write is a guess:
+          // nothing more of it ships.
+          if (refusal(runId) !== null) return;
           const redacted = redact(fullText);
           // What may go out is the stream's hold-back rule (security.js), which
           // also keeps every character whole.
@@ -1372,16 +1386,14 @@ function createPromptApp({
           if (Array.isArray(outcome.haTools) && outcome.haTools.length > 0) {
             haToolCatalog = outcome.haTools;
           }
-          // Home Assistant refused this run's token: whatever the model wrote about
-          // it is a guess, and only a person can change the answer — so the run
-          // ends here under its own reason, and is never retried. Its cost stays
-          // billed above.
-          const refusal = tokenRefusal(runId);
-          if (refusal !== null) {
-            outcome = {
-              status: 'error', reason: 'ha-token-refused', message: `Home Assistant refused the token (${refusal})`,
-              refusal, numTurns: outcome.numTurns, toolsUsed: outcome.toolsUsed,
-            };
+          // This run met a refusal (Home Assistant refused its token, or the
+          // add-on refused Home Assistant's certificate): whatever the model wrote
+          // about it is a guess, and only a person can change the answer — so the
+          // run ends here under its own reason, and is never retried. Its cost
+          // stays billed above.
+          const refused = refusal(runId);
+          if (refused !== null) {
+            outcome = refusedOutcome(refused, outcome);
             break;
           }
           const retryable = outcome.status === 'error'
@@ -1431,7 +1443,7 @@ function createPromptApp({
       // `reason` is the failed run's reason token, the one chat_health records,
       // so a client can tell a sign-in to renew from a passing failure.
       const degradedBody = (reason) => ({
-        text: reason === 'ha-token-refused' ? tokenRefusedNotice(language, outcome.refusal) : DEGRADE_TEXT[language],
+        text: outcome.refusal ? refusalNotice(language, outcome.refusal) : DEGRADE_TEXT[language],
         proposal: null, tools_used: [], truncated: false, degraded: true, reason,
         // Which credential the engine refused, when the adapter named it.
         ...(reason === 'auth-expired' && REFUSED_CREDENTIALS.has(outcome.credential)
@@ -1450,7 +1462,9 @@ function createPromptApp({
         if (streaming) { streamDone(degradedBody('timeout')); return undefined; }
         return sendError(res, 'timeout');
       }
-      if (outcome.status !== 'ok') {
+      // How a read that did not succeed ends: a run that failed, or a refusal met
+      // after it, by a device lookup.
+      const endFailed = () => {
         // Observability: carry the reason + whatever turns/tools the failed run did
         // show into the audit — all of this was dropped before, leaving 500s blind.
         const reason = outcome.reason || 'unknown';
@@ -1466,13 +1480,14 @@ function createPromptApp({
         // (recovered), NOT user-visible degradation. Only a turn where the user
         // gets the apology (no content streamed) counts as degraded. (The audit
         // below still records the raw `200-degraded reason=` either way.)
-        // A refused token is never absorbed: the user was left with a guess.
-        const delivered = streaming && emittedLen > 0 && reason !== 'ha-token-refused';
+        // A refusal is never absorbed: the user was left with a guess.
+        const delivered = streaming && emittedLen > 0 && !outcome.refusal;
         chatHealth.record(delivered, delivered ? null : reason, delivered);
         audit(`prompt[read] ${base} status=200-degraded ${diag} dur=${seconds}s`);
         if (streaming) { streamDone(degradedBody(reason)); return undefined; }
         return res.status(200).json(degradedBody(reason));
-      }
+      };
+      if (outcome.status !== 'ok') return endFailed();
 
       // (Cost was already billed for every attempt above, via budget.add(spent).)
       // Remember whether the read path reached the HA MCP server (for /api/status).
@@ -1481,8 +1496,6 @@ function createPromptApp({
       // known value — this stops a state-free turn right after a restart from
       // falsely flipping ha_mcp_connected and raising a bogus "MCP unreachable".
       if (outcome.mcpConnected != null) lastMcpConnected = outcome.mcpConnected;
-      // Health signal: a successful read (recovered=true if a retry rescued it).
-      chatHealth.record(true, null, attempts > 1);
 
       // 7. Output: redact secrets from EVERY model-shaped field before it
       // leaves the add-on — text, the whole proposal (summary + each intent's
@@ -1509,6 +1522,12 @@ function createPromptApp({
             { known: body.edit_automation !== undefined ? entityIdsIn(body.edit_automation) : [] },
           ));
         } catch (err) {
+          // A lookup comes after the run, so its own error names a refusal.
+          const refused = upstreamRefusal({ error: err });
+          if (refused !== null) {
+            outcome = refusedOutcome(refused, outcome);
+            return endFailed();
+          }
           console.error(`[prompt] device lookup failed (${caller}): ${redact(err.message)}`);
           resolved = { proposal: null, automation: null };
           problems = [{ problem: err.tooLarge ? 'too_large' : 'unavailable', ref: '', candidates: [] }];
@@ -1518,6 +1537,10 @@ function createPromptApp({
           replaced = true;
         }
       }
+      // Health signal: a successful read (recovered=true if a retry rescued it),
+      // recorded once the device lookup can no longer end it as refused: one
+      // read, one record.
+      chatHealth.record(true, null, attempts > 1);
 
       // What this turn kept, repeats and is measured by: the answer, redacted whole.
       const text = redact(answerText);
