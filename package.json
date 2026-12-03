@@ -1,6 +1,6 @@
 {
   "name": "ha-agent-core",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "private": true,
   "description": "Shared core for Home Assistant add-ons that run a coding agent",
   "license": "MIT",
@@ -57,8 +57,8 @@
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "26.6.11",
-    "eslint": "10.15.0",
-    "globals": "17.14.0",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
     "typescript": "7.0.2"
   },
   "overrides": {

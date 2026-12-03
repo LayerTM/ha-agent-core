@@ -6,6 +6,17 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-03
+
+### Changed
+
+- The console's terminal socket uses `ws` 8.23.1 (was 8.23.0;
+  [release notes](https://github.com/websockets/ws/releases/tag/8.23.1)): it
+  rejects malformed `Sec-WebSocket-Version` and compression window-bits header
+  values, and handles an error raised while a redirect request is created.
+- The dashboard screenshot helper uses `playwright-core` 1.65.2 (was 1.65.1;
+  [release notes](https://github.com/microsoft/playwright/releases/tag/v1.65.2)).
+
 ## [0.16.1] - 2026-11-27
 
 ### Fixed
