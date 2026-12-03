@@ -893,13 +893,13 @@ test('a read whose token Home Assistant refused says so and is not retried', asy
   let current = null;
   const app = makeApp({
     beginRun: async (runId) => { current = runId; return { token: 'relay-token', mcpConfigPath: null, dir: null }; },
-    tokenRefusal: (runId) => refused.get(runId) ?? null,
+    refusal: (runId) => refused.get(runId) ?? null,
   });
   const srv = await listen(app);
   const url = `http://127.0.0.1:${srv.address().port}`;
   try {
     state.script.push(() => {
-      refused.set(current, 403);
+      refused.set(current, { reason: 'ha-token-refused', status: 403 });
       return okOutcome({ text: 'The token is invalid or expired.' });
     });
     const res = await post({ prompt: 'is the light on?', language: 'en' }, { url });
@@ -916,7 +916,7 @@ test('a read whose token Home Assistant refused says so and is not retried', asy
 
     // The same refusal on a run that failed transiently is not retried either.
     state.runs.length = 0;
-    state.script.push(() => { refused.set(current, 401); return errorOutcome('model-error'); });
+    state.script.push(() => { refused.set(current, { reason: 'ha-token-refused', status: 401 }); return errorOutcome('model-error'); });
     const failed = await (await post({ prompt: 'again', language: 'uk' }, { url })).json();
     assert.equal(failed.reason, 'ha-token-refused');
     assert.match(failed.text, /\(401\)/);
@@ -924,7 +924,7 @@ test('a read whose token Home Assistant refused says so and is not retried', asy
 
     // A refusal that another run met leaves this read as it was.
     state.runs.length = 0;
-    refused.set('some-other-run', 401);
+    refused.set('some-other-run', { reason: 'ha-token-refused', status: 401 });
     state.script.push(() => okOutcome({ text: 'It is on.' }));
     const fine = await (await post({ prompt: 'and now?' }, { url })).json();
     assert.equal(fine.text, 'It is on.');
@@ -947,7 +947,7 @@ test('a streamed read whose token was refused stops its deltas and ends partial'
   let current = null;
   const app = makeApp({
     beginRun: async (runId) => { current = runId; return { token: 'relay-token', mcpConfigPath: null, dir: null }; },
-    tokenRefusal: (runId) => refused.get(runId) ?? null,
+    refusal: (runId) => refused.get(runId) ?? null,
   });
   const srv = await listen(app);
   const url = `http://127.0.0.1:${srv.address().port}`;
@@ -956,7 +956,7 @@ test('a streamed read whose token was refused stops its deltas and ends partial'
     const first = 'The light in the kitchen is '.repeat(8);
     state.script.push((opts) => {
       opts.onText(first);
-      refused.set(current, 401);
+      refused.set(current, { reason: 'ha-token-refused', status: 401 });
       opts.onText(`${first}probably on, the token seems to be fine and the rest of this guess goes on and on`);
       return okOutcome({ text: 'a guess' });
     });
@@ -977,13 +977,89 @@ test('a streamed read whose token was refused stops its deltas and ends partial'
     assert.equal(h.last_reason, 'ha-token-refused');
 
     // Nothing streamed before the refusal: not partial.
-    state.script.push(() => { refused.set(current, 403); return okOutcome({ text: 'a guess' }); });
+    state.script.push(() => { refused.set(current, { reason: 'ha-token-refused', status: 403 }); return okOutcome({ text: 'a guess' }); });
     const bare = await ndjson(await post({ prompt: 'again', language: 'en', stream: true }, { url }));
     assert.equal(bare.length, 1);
     assert.equal(bare[0].reason, 'ha-token-refused');
     assert.ok(!bare[0].partial);
     h = await health();
     assert.equal(h.degraded, 2);
+    assert.equal(h.recovered, 0);
+  } finally {
+    srv.closeAllConnections();
+    srv.close();
+  }
+});
+
+// A read during which the add-on refused Home Assistant's certificate ends the
+// same way, under its own reason: no request reached Home Assistant, so whatever
+// the model wrote is a guess, and only a person (a pin, or the certificate under
+// /ssl) can change the answer.
+test('a read whose Home Assistant certificate was refused says so and is not retried', async () => {
+  const refused = new Map();
+  let current = null;
+  const app = makeApp({
+    beginRun: async (runId) => { current = runId; return { token: 'relay-token', mcpConfigPath: null, dir: null }; },
+    refusal: (runId) => refused.get(runId) ?? null,
+  });
+  const srv = await listen(app);
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    state.script.push(() => {
+      refused.set(current, { reason: 'core-certificate-refused' });
+      return okOutcome({ text: 'The Home Assistant connection failed (error 502).' });
+    });
+    const body = await (await post({ prompt: 'is the light on?', language: 'en' }, { url })).json();
+    assert.equal(body.degraded, true);
+    assert.equal(body.reason, 'core-certificate-refused');
+    assert.match(body.text, /refused Home Assistant's certificate/);
+    assert.match(body.text, /core_certificate_sha256/);
+    assert.match(body.text, /\/ssl/);
+    assert.doesNotMatch(body.text, /error 502/, 'the model text is not passed through');
+    assert.equal(state.runs.length, 1, 'not retried');
+    assert.match(auditLines.filter((l) => l.startsWith('prompt[read]')).at(-1),
+      / status=200-degraded reason=core-certificate-refused attempts=1 /);
+
+    state.runs.length = 0;
+    state.script.push(() => { refused.set(current, { reason: 'core-certificate-refused' }); return errorOutcome('model-error'); });
+    const failed = await (await post({ prompt: 'again', language: 'uk' }, { url })).json();
+    assert.equal(failed.reason, 'core-certificate-refused');
+    assert.match(failed.text, /сертифікат/);
+    assert.equal(state.runs.length, 1);
+    assert.equal((await (await fetch(`${url}/api/status`, { headers: { Authorization: `Bearer ${TOKEN}` } })).json())
+      .chat_health.last_reason, 'core-certificate-refused');
+  } finally {
+    srv.closeAllConnections();
+    srv.close();
+  }
+});
+
+test('a streamed read whose Home Assistant certificate was refused stops its deltas and ends partial', async () => {
+  const refused = new Map();
+  let current = null;
+  const app = makeApp({
+    beginRun: async (runId) => { current = runId; return { token: 'relay-token', mcpConfigPath: null, dir: null }; },
+    refusal: (runId) => refused.get(runId) ?? null,
+  });
+  const srv = await listen(app);
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const first = 'The light in the kitchen is '.repeat(8);
+    state.script.push((opts) => {
+      opts.onText(first);
+      refused.set(current, { reason: 'core-certificate-refused' });
+      opts.onText(`${first}probably on, the connection seems to be fine and the rest of this guess goes on and on`);
+      return okOutcome({ text: 'a guess' });
+    });
+    const lines = await ndjson(await post({ prompt: 'is the light on?', language: 'en', stream: true }, { url }));
+    const done = lines.pop();
+    assert.doesNotMatch(lines.map((l) => l.text).join(''), /probably/);
+    assert.equal(done.type, 'done');
+    assert.equal(done.reason, 'core-certificate-refused');
+    assert.equal(done.partial, true);
+    assert.match(done.text, /refused Home Assistant's certificate/);
+    const h = (await (await fetch(`${url}/api/status`, { headers: { Authorization: `Bearer ${TOKEN}` } })).json()).chat_health;
+    assert.equal(h.degraded, 1);
     assert.equal(h.recovered, 0);
   } finally {
     srv.closeAllConnections();

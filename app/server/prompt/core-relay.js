@@ -164,6 +164,21 @@ function authFromStatus(status) {
   return null;
 }
 
+/**
+ * What a person has to fix when Home Assistant's side refused a request: its
+ * token (`ha-token-refused`, with the status) or its certificate
+ * (`core-certificate-refused`, nothing was sent); null for anything else. The one
+ * judgement of both, for a run's own requests (the relay marks the run) and for
+ * a lookup after it (the caller reads the lookup's error).
+ * @param {{status?: number, error?: unknown}} seen
+ * @returns {null|{reason: 'ha-token-refused', status: number}|{reason: 'core-certificate-refused'}}
+ */
+function upstreamRefusal({ status, error }) {
+  if (error && /** @type {NodeJS.ErrnoException} */ (error).code === CERT_REFUSED) return { reason: 'core-certificate-refused' };
+  if (status !== undefined && authFromStatus(status) === 'unauthorized') return { reason: 'ha-token-refused', status };
+  return null;
+}
+
 // What the person running the add-on can do about a refused token, said once
 // for every place that reports one.
 function refusedTokenHint(status) {
@@ -420,7 +435,7 @@ function deny(res, status, message) {
  *   mcpAuth: () => null|'ok'|'unauthorized'|'unreachable',
  *   mcpUsable: () => boolean,
  *   probeAuth: () => Promise<null|'ok'|'unauthorized'|'unreachable'>,
- *   tokenRefusal: (runId: string) => null|number,
+ *   refusal: (runId: string) => ReturnType<typeof upstreamRefusal>,
  *   lookup: (runId: string) => {
  *     memoryHold: () => { take: (bytes: number) => boolean, release: () => void },
  *     live: (name: string) => Promise<{ok: boolean, text: string}>,
@@ -459,12 +474,18 @@ async function startCoreRelay({
   // one may say 'unreachable' only if none arrived while it was in flight:
   // otherwise a late failure of the probe would overwrite a newer, real answer.
   let tokenAnswers = 0;
-  // The runs whose bearer Home Assistant refused, and with what status. Kept per
-  // run because the bearer is per run: the server asks about the run it is
-  // ending, and another run's refusal says nothing about it. The mark ends with
-  // the run (revoke) so it can never outlive the bearer it describes.
-  /** @type {Map<string, number>} */
+  // The runs whose requests met a refusal a person has to fix (upstreamRefusal):
+  // Home Assistant refused the bearer, or the add-on refused its certificate.
+  // Kept per run because the bearer is per run: the server asks about the run it
+  // is ending, and another run's refusal says nothing about it. The mark ends
+  // with the run (revoke) so it can never outlive the bearer it describes.
+  /** @type {Map<string, NonNullable<ReturnType<typeof upstreamRefusal>>>} */
   const refusedRuns = new Map();
+  // Only while the run is still live: a refusal that lands after its bearer was
+  // revoked would leave a mark nothing ever clears.
+  function noteRefusal(runId, refusal) {
+    if (refusal !== null && [...runs.values()].some((entry) => entry.runId === runId)) refusedRuns.set(runId, refusal);
+  }
   function noteMcpAuth(next, why) {
     if (next === mcpAuth) return;
     mcpAuth = next;
@@ -715,12 +736,7 @@ async function startCoreRelay({
       (upRes) => {
         answerStream = upRes;
         if (pathname === MCP_PATH) observeMcpAnswer(upRes.statusCode, `${req.method} ${pathname}`);
-        // Only while the run is still live: an answer that lands after its bearer
-        // was revoked would leave a mark nothing ever clears.
-        if (authFromStatus(upRes.statusCode) === 'unauthorized'
-          && [...runs.values()].some((entry) => entry.runId === runId)) {
-          refusedRuns.set(runId, upRes.statusCode);
-        }
+        noteRefusal(runId, upstreamRefusal({ status: upRes.statusCode }));
         if (upRes.statusCode === 504 && callIds.length > 0) {
           upRes.resume();
           stopWaiting();
@@ -962,6 +978,7 @@ async function startCoreRelay({
     });
     upstream.on('error', (err) => {
       if (!res.destroyed) log(`relay upstream error: ${err.message}`);
+      noteRefusal(runId, upstreamRefusal({ error: err }));
       // The read never reached Home Assistant, or its answer never came back.
       // Silence is not a record of it.
       if (CAMERA_PATH_RE.test(pathname)) recordCamera(runId, pathname, ' (no answer)');
@@ -1274,10 +1291,10 @@ async function startCoreRelay({
     mcpAuth: () => mcpAuth,
     // Whether a process that connected in the current state may be trusted (MCP_AUTH_USABLE).
     mcpUsable: () => mcpAuth === null || MCP_AUTH_USABLE[mcpAuth] === true,
-    // The status (401 or 403) Home Assistant answered this run's own requests
-    // with, or null if it has not refused them: what a run is told when the
-    // token it rode on was the reason it could not read the house.
-    tokenRefusal: (runId) => refusedRuns.get(runId) ?? null,
+    // The refusal this run's own requests met (upstreamRefusal), or null: what a
+    // run is told when its token, or Home Assistant's certificate, was the reason
+    // it could not read the house.
+    refusal: (runId) => refusedRuns.get(runId) ?? null,
     probeAuth,
     close() {
       if (probeTimer) clearInterval(probeTimer);
@@ -1307,4 +1324,4 @@ const MCP_AUTH_USABLE = Object.freeze({ ok: true, unauthorized: false, unreachab
 // bytes: the one statement of it, for anything that has to wait on it.
 const answersHeld = () => ({ agents: agentAnswerHold.held(), own: ownAnswerHold.held() });
 
-module.exports = { startCoreRelay, refusedTokenHint, allowed, answersHeld, CAMERA_PATH_RE, MCP_PATH, MCP_AUTH_USABLE };
+module.exports = { startCoreRelay, upstreamRefusal, refusedTokenHint, allowed, answersHeld, CAMERA_PATH_RE, MCP_PATH, MCP_AUTH_USABLE };

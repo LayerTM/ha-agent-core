@@ -19,7 +19,7 @@ const tls = require('node:tls');
 const { WebSocketServer } = require('ws');
 
 const { createCoreTrust, trustSettings, certificateNotice, CERT_REFUSED } = require('../server/prompt/core-trust');
-const { startCoreRelay } = require('../server/prompt/core-relay');
+const { startCoreRelay, upstreamRefusal } = require('../server/prompt/core-relay');
 
 let dir;
 const certs = {};
@@ -801,6 +801,35 @@ for (const mode of ['warn', 'enforce']) {
       assert.equal(got, CERT_REFUSED, site);
       assert.equal(bytes, 0, site);
       assert.match(logged.join('\n'), /^ERROR: Home Assistant's certificate could not be judged \(certificate unreadable\)/m, site);
+    }
+  });
+}
+
+// What the read is ended under: the refusal each site met is named a refused
+// certificate, the one a person has to fix. The forwarded request marks its run
+// (the run is live); a lookup comes after the run, and its error says it.
+const REFUSAL_OF = {
+  async 'a forwarded MCP request'(relay) {
+    await TOKEN_SITES['a forwarded MCP request'](relay);
+    return relay.refusal('run-1');
+  },
+  async "the relay's own request"(relay) {
+    try { await relay.lookup('run-1').states(); return null; } catch (error) { return upstreamRefusal({ error }); }
+  },
+  async 'the registry read over wss'(relay) {
+    try { await relay.lookup('run-1').aliases(['light.den']); return null; } catch (error) { return upstreamRefusal({ error }); }
+  },
+};
+
+for (const site of Object.keys(REFUSAL_OF)) {
+  test(`${site}: a refused certificate is the refusal core-certificate-refused; a connected one is none`, async () => {
+    for (const [mode, expected] of [['enforce', { reason: 'core-certificate-refused' }], ['warn', null]]) {
+      let refusal;
+      await withCountingCore(certs.self, async (origin) => {
+        const relay = await startCoreRelay({ coreOrigin: origin, haToken: 'token', trust: createCoreTrust({ mode, sslDir: sslDir() }) });
+        try { refusal = await REFUSAL_OF[site](relay); } finally { relay.close(); }
+      });
+      assert.deepEqual(refusal, expected, mode);
     }
   });
 }

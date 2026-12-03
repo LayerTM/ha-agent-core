@@ -93,7 +93,7 @@ before(async () => {
     actFor: () => async () => ({ ok: true }),
     haMcpAuth: () => relay.mcpAuth(),
     probeHa: () => relay.probeAuth(),
-    tokenRefusal: (runId) => relay.tokenRefusal(runId),
+    refusal: (runId) => relay.refusal(runId),
     sessionPool: pool,
   });
   server = await new Promise((r) => { const s = app.listen(0, '127.0.0.1', () => r(s)); });
