@@ -1496,8 +1496,6 @@ function createPromptApp({
       // known value — this stops a state-free turn right after a restart from
       // falsely flipping ha_mcp_connected and raising a bogus "MCP unreachable".
       if (outcome.mcpConnected != null) lastMcpConnected = outcome.mcpConnected;
-      // Health signal: a successful read (recovered=true if a retry rescued it).
-      chatHealth.record(true, null, attempts > 1);
 
       // 7. Output: redact secrets from EVERY model-shaped field before it
       // leaves the add-on — text, the whole proposal (summary + each intent's
@@ -1539,6 +1537,10 @@ function createPromptApp({
           replaced = true;
         }
       }
+      // Health signal: a successful read (recovered=true if a retry rescued it),
+      // recorded once the device lookup can no longer end it as refused: one
+      // read, one record.
+      chatHealth.record(true, null, attempts > 1);
 
       // What this turn kept, repeats and is measured by: the answer, redacted whole.
       const text = redact(answerText);
