@@ -18,7 +18,7 @@ const { buildRedactor } = require('./security');
 const { checkWebOptions } = require('./web');
 const { adapter } = require('../adapter-contract');
 const { resolveCoreTarget } = require('./core-target');
-const { createCoreTrust, certificateNotice, NOTICE_ID } = require('./core-trust');
+const { createCoreTrust, trustSettings, certificateNotice, NOTICE_ID } = require('./core-trust');
 const { startCoreRelay } = require('./core-relay');
 const { createSessionPool } = require('./session-pool');
 const { READ_HA_BASENAMES } = require('./run');
@@ -113,7 +113,7 @@ function supervisorRequest(pathname, options = {}) {
   });
 }
 
-// A certificate of Core's that could not be verified (core-trust.js) is told to
+// A certificate of Core's that was not accepted or was refused (core-trust.js) is told to
 // the user in Home Assistant, and taken back, over the Supervisor's own plain
 // proxy.
 async function persistentNotification(service, data) {
@@ -238,9 +238,9 @@ async function start() {
     // one place that sees the call, its arguments and Core's answer for EVERY
     // engine, with hooks or without.
     const trust = createCoreTrust({
-      pin: optionString(options, 'core_certificate_sha256'),
+      ...trustSettings(options),
       log,
-      notify: ({ fingerprint }) => persistentNotification('create', certificateNotice(fingerprint)),
+      notify: ({ fingerprint, refused }) => persistentNotification('create', certificateNotice(fingerprint, { refused })),
       withdraw: () => persistentNotification('dismiss', { notification_id: NOTICE_ID }),
       noticeFile: path.join(DATA_DIR, 'core-certificate-notice'),
     });

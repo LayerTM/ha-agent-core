@@ -6,6 +6,29 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `core_certificate_check`, read from the add-on options: `warn` (the default,
+  unchanged behaviour) or `enforce`. With `enforce`, a connection to Home
+  Assistant over TLS is refused unless its certificate is bound to the home: the
+  pinned certificate when `core_certificate_sha256` is set (the pin then is the
+  only rule), otherwise a certificate found under `/ssl`, or one with a trusted
+  chain naming exactly the DNS names and IP addresses a certificate under `/ssl`
+  names. A refused connection sends nothing, not even the request headers; the
+  refusal is logged as an error, raised as a Home Assistant notification, and the
+  relay answers `502 core certificate refused`. Any other value of the option,
+  text or not, is logged as an error and enforced. In either mode, a certificate
+  that cannot be judged is refused and logged as an error.
+- A certificate file under `/ssl` may hold a single DER certificate as well as
+  PEM certificates.
+
+### Changed
+
+- With `warn`, a certificate that `enforce` would refuse but `warn` accepts (a
+  trusted chain not bound to the home, or a certificate under `/ssl` beside a pin
+  naming another) is logged once, as information, with what would bind it. The warning and the notification for an unverified certificate no
+  longer say a later version may refuse it: only `enforce` refuses.
+
 ## [0.16.2] - 2026-12-03
 
 ### Changed

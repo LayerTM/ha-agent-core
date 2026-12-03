@@ -220,31 +220,50 @@ the answer is nullable there, and a `null` for it is treated as absent.
 
 When Home Assistant serves TLS itself (the Supervisor reports `ssl: true`), the
 prompt server connects to it as `homeassistant` over the add-on network. The
-certificate carries the name users type from outside, so its name is not checked.
-The certificate is accepted when any of these holds
-(`app/server/prompt/core-trust.js`):
-- its chain leads to a certificate authority Node trusts;
-- it is the same certificate as one in a `.pem`, `.crt` or `.cer` file under
-  `/ssl` — a self-signed certificate, or one from a private authority. The add-on
-  maps `ssl` read-only for this;
-- its SHA-256 fingerprint is the one in the `core_certificate_sha256` add-on
-  option (64 hex digits, colons optional). The add-on declares the option. A pin
-  names one certificate, so it has to be set again when that certificate is
-  renewed.
+certificate carries the name users type from outside, so the name dialled is not
+checked. Every TLS connection to Home Assistant is judged in one place
+(`app/server/prompt/core-trust.js`), before anything is sent on it.
 
-Any other certificate is logged with its fingerprint and raised once as a Home
-Assistant notification, and **the connection is still made**. A later version may
-refuse it. Trusting a reported certificate through the pin or `/ssl` answers
-that certificate only: while others are unanswered the notification is raised
-again for the newest of them, and after the last one it is dismissed, also across
+The certificate is **bound to this home** when:
+- the `core_certificate_sha256` add-on option is set (64 hex digits, colons
+  optional) and the certificate's SHA-256 fingerprint is that one. A set pin is
+  the only rule: no other certificate is bound. A pin names one certificate, so
+  it has to be set again when that certificate is renewed; it suits a
+  self-signed certificate;
+- with no pin, it is the same certificate as one in a `.pem`, `.crt` or `.cer`
+  file under `/ssl`, holding PEM certificates or a single DER certificate
+  (searched again at every new connection, so no restart is needed). The add-on
+  maps `ssl` read-only for this;
+- with no pin, its chain leads to a certificate authority Node trusts and it
+  names exactly the DNS names and IP addresses that a certificate under `/ssl`
+  names. This keeps a renewal working while Home Assistant still serves the
+  previous certificate.
+
+The `core_certificate_check` add-on option decides what happens to any other
+certificate:
+- `warn` (the default): the connection is still made. A certificate whose chain
+  does not lead to a trusted authority, and that is neither pinned nor under
+  `/ssl`, is logged as a warning with its fingerprint and raised as a Home
+  Assistant notification. A certificate that only `warn` accepts (a trusted
+  chain that is not bound, or a certificate under `/ssl` beside a pin naming
+  another) is logged once, as information, with what would bind it;
+- `enforce`: the connection is refused before a byte of the request, and so
+  before the Home Assistant token, is sent. The refusal is logged as an error
+  with the fingerprint and raised as a notification; the agent's Home Assistant
+  tools fail with `core certificate refused` until the certificate is trusted
+  through the pin or `/ssl`. Any value other than `warn` or `enforce` is logged
+  as an error and enforced.
+
+In either mode, a certificate that cannot be judged at all is refused, and the
+refusal is logged as an error.
+
+Trusting a reported certificate through the pin or `/ssl` answers that
+certificate only: while others are unanswered the notification is raised again
+for the newest of them, and after the last one it is dismissed, also across
 restarts of the add-on. No other connection changes it, so a certificate that
 appeared only for a moment stays reported until you dismiss the notification
-yourself.
-
-A chain to a trusted authority is accepted whatever name the certificate was
-issued for, so that rule alone does not tell Home Assistant from another holder
-of a publicly issued certificate. A Home Assistant reached without TLS is
-connected to as before, and nothing is judged.
+yourself. A Home Assistant reached without TLS is connected to as before, and
+nothing is judged.
 
 ### Home Assistant MCP access
 

@@ -47,7 +47,11 @@ function wsCommand({
       if (err) reject(err); else resolve(value);
     };
     const timer = setTimeout(() => finish(new Error(`Home Assistant did not answer ${what} in time`)), timeoutMs);
-    ws.on('error', (err) => finish(new Error(`${what} could not be read: ${err.message}`)));
+    // The cause's code goes with it: a refused certificate is told apart from a network failure.
+    ws.on('error', (err) => {
+      const { code } = /** @type {NodeJS.ErrnoException} */ (err);
+      finish(Object.assign(new Error(`${what} could not be read: ${err.message}`, { cause: err }), code ? { code } : {}));
+    });
     ws.on('close', () => finish(new Error(`Home Assistant closed the connection before it answered ${what}`)));
     ws.on('message', (data) => {
       let msg;

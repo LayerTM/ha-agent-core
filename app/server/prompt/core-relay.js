@@ -39,7 +39,7 @@ const { haBasename } = require('./ha-tool-names');
 const { createStateNames } = require('./state-names');
 const { readExposedIds } = require('./exposure');
 const { readEntityAliases, coreWebSocketUrl } = require('./registry');
-const { createCoreTrust } = require('./core-trust');
+const { createCoreTrust, CERT_REFUSED } = require('./core-trust');
 
 // Exactly what the add-on needs, and nothing else.
 const MCP_PATH = '/api/mcp';
@@ -965,7 +965,7 @@ async function startCoreRelay({
       // The read never reached Home Assistant, or its answer never came back.
       // Silence is not a record of it.
       if (CAMERA_PATH_RE.test(pathname)) recordCamera(runId, pathname, ' (no answer)');
-      if (!res.headersSent) deny(res, 502, 'core unreachable');
+      if (!res.headersSent) deny(res, 502, /** @type {NodeJS.ErrnoException} */ (err).code === CERT_REFUSED ? 'core certificate refused' : 'core unreachable');
       else res.end();
     });
 
