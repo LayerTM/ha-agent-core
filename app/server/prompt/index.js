@@ -18,7 +18,7 @@ const { buildRedactor } = require('./security');
 const { checkWebOptions } = require('./web');
 const { adapter } = require('../adapter-contract');
 const { resolveCoreTarget } = require('./core-target');
-const { createCoreTrust, certificateNotice, NOTICE_ID } = require('./core-trust');
+const { createCoreTrust, trustSettings, certificateNotice, NOTICE_ID } = require('./core-trust');
 const { startCoreRelay } = require('./core-relay');
 const { createSessionPool } = require('./session-pool');
 const { READ_HA_BASENAMES } = require('./run');
@@ -238,8 +238,7 @@ async function start() {
     // one place that sees the call, its arguments and Core's answer for EVERY
     // engine, with hooks or without.
     const trust = createCoreTrust({
-      mode: optionString(options, 'core_certificate_check'),
-      pin: optionString(options, 'core_certificate_sha256'),
+      ...trustSettings(options),
       log,
       notify: ({ fingerprint, refused }) => persistentNotification('create', certificateNotice(fingerprint, { refused })),
       withdraw: () => persistentNotification('dismiss', { notification_id: NOTICE_ID }),

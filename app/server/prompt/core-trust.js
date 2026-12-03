@@ -78,13 +78,18 @@ function printedFingerprint(hex) {
   return hex.toUpperCase().match(/../g).join(':');
 }
 
-/** One file's certificates. Private keys are never read. */
+/**
+ * One file's certificates: its PEM blocks, or, in a file without one, the single
+ * DER certificate it is. Private keys are never read.
+ */
 function fileCertificates(file) {
   const found = [];
   try {
     const stat = fs.statSync(file);
     if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return found;
-    for (const block of fs.readFileSync(file, 'utf8').match(CERT_BLOCK_RE) || []) {
+    const bytes = fs.readFileSync(file);
+    const blocks = bytes.toString('latin1').match(CERT_BLOCK_RE);
+    for (const block of blocks || [bytes]) {
       try { found.push(new crypto.X509Certificate(block)); } catch { /* not a certificate */ }
     }
   } catch { /* unreadable: it vouches for nothing */ }
@@ -155,6 +160,19 @@ function certificateNotice(fingerprint, { refused = false } = {}) {
       + ' you trust one and others remain, it shows another of them. You can also dismiss it yourself.',
     ].join('\n\n'),
   };
+}
+
+/**
+ * The `mode` and `pin` of `createCoreTrust`, as the add-on options give them. An
+ * absent option, or an empty one, is unset; any other value, text or not, is
+ * passed on as text, so that one that is not a mode or a fingerprint is said so.
+ */
+function trustSettings(options) {
+  const text = (value) => {
+    if (value === undefined || value === null) return '';
+    return typeof value === 'string' ? value.trim() : JSON.stringify(value);
+  };
+  return { mode: text(options[MODE_OPTION]), pin: text(options[PIN_OPTION]) };
 }
 
 /**
@@ -266,6 +284,11 @@ function createCoreTrust({
     });
   }
 
+  // The one place a connection is refused.
+  function refuse(socket) {
+    socket.destroy(refusal());
+  }
+
   function refusal() {
     return Object.assign(new Error('core certificate refused'), { code: CERT_REFUSED });
   }
@@ -273,14 +296,26 @@ function createCoreTrust({
   // Runs in the socket's `secureConnect` event, before the request waiting on it
   // has written anything, and decides without waiting for anything: a refused
   // socket is destroyed before this returns, so no byte of the request, and
-  // never the token, is sent. Everything else comes after.
+  // never the token, is sent. Everything else comes after. A judge that cannot
+  // judge refuses, in either mode: the throw ends the connection, not the process.
   function judge(socket) {
+    try {
+      decide(socket);
+    } catch (err) {
+      refuse(socket);
+      try {
+        log(`ERROR: Home Assistant's certificate could not be judged (${err.message}); the connection was refused`);
+      } catch { /* the refusal stands even if it cannot be logged */ }
+    }
+  }
+
+  function decide(socket) {
     const peer = socket.getPeerCertificate() || {};
     const shown = peer.fingerprint256 || '';
     const fingerprint = normalFingerprint(shown);
     if (bound(socket, peer, fingerprint)) { trusted(fingerprint); return; }
     if (enforce) {
-      socket.destroy(refusal());
+      refuse(socket);
       report(shown, fingerprint, socket.authorized ? (pinned ? 'not the pinned certificate' : `not bound to ${sslDir}`) : socket.authorizationError);
       return;
     }
@@ -321,4 +356,4 @@ function createCoreTrust({
   return { options: { agent }, judge };
 }
 
-module.exports = { createCoreTrust, certificateNotice, NOTICE_ID, CERT_REFUSED };
+module.exports = { createCoreTrust, trustSettings, certificateNotice, NOTICE_ID, CERT_REFUSED };

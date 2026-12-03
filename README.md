@@ -231,8 +231,9 @@ The certificate is **bound to this home** when:
   it has to be set again when that certificate is renewed; it suits a
   self-signed certificate;
 - with no pin, it is the same certificate as one in a `.pem`, `.crt` or `.cer`
-  file under `/ssl` (searched again at every new connection, so no restart is
-  needed). The add-on maps `ssl` read-only for this;
+  file under `/ssl`, holding PEM certificates or a single DER certificate
+  (searched again at every new connection, so no restart is needed). The add-on
+  maps `ssl` read-only for this;
 - with no pin, its chain leads to a certificate authority Node trusts and it
   names exactly the DNS names and IP addresses that a certificate under `/ssl`
   names. This keeps a renewal working while Home Assistant still serves the
@@ -252,6 +253,9 @@ certificate:
   tools fail with `core certificate refused` until the certificate is trusted
   through the pin or `/ssl`. Any value other than `warn` or `enforce` is logged
   as an error and enforced.
+
+In either mode, a certificate that cannot be judged at all is refused, and the
+refusal is logged as an error.
 
 Trusting a reported certificate through the pin or `/ssl` answers that
 certificate only: while others are unanswered the notification is raised again

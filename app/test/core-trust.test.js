@@ -18,7 +18,7 @@ const path = require('node:path');
 const tls = require('node:tls');
 const { WebSocketServer } = require('ws');
 
-const { createCoreTrust, certificateNotice, CERT_REFUSED } = require('../server/prompt/core-trust');
+const { createCoreTrust, trustSettings, certificateNotice, CERT_REFUSED } = require('../server/prompt/core-trust');
 const { startCoreRelay } = require('../server/prompt/core-relay');
 
 let dir;
@@ -642,6 +642,41 @@ test('an unknown mode is said so and enforced', async () => {
   });
 });
 
+test('a mode option that is not text is said so and enforced; an absent or empty one is warn', async () => {
+  for (const value of [true, 1, {}, [], 'off']) {
+    const logged = [];
+    const trust = createCoreTrust({ ...trustSettings({ core_certificate_check: value }), sslDir: sslDir(), log: (line) => { logged.push(line); } });
+    assert.match(logged[0] ?? '', /^ERROR: core_certificate_check/, `mode ${JSON.stringify(value)}`);
+    await withCore(certs.self, async (origin) => {
+      const relay = await startCoreRelay({ coreOrigin: origin, haToken: 'token', trust });
+      try { await assert.rejects(relay.lookup('run-1').states(), { code: CERT_REFUSED }); } finally { relay.close(); }
+    });
+  }
+  for (const options of [{}, { core_certificate_check: '' }, { core_certificate_check: ' ' }, { core_certificate_check: null }]) {
+    const logged = [];
+    createCoreTrust({ ...trustSettings(options), sslDir: sslDir(), log: (line) => { logged.push(line); } });
+    assert.deepEqual(logged, [], JSON.stringify(options));
+  }
+  // A pin that is not text is not a fingerprint either.
+  const logged = [];
+  createCoreTrust({ ...trustSettings({ core_certificate_sha256: 1234 }), sslDir: sslDir(), log: (line) => { logged.push(line); } });
+  assert.match(logged[0] ?? '', /^ERROR: core_certificate_sha256/);
+});
+
+test('a DER certificate in a .cer file under the ssl directory binds; another one does not', async () => {
+  const der = (identity) => new crypto.X509Certificate(identity.cert).raw;
+  for (const [held, bound] of [[certs.self, true], [certs.other, false]]) {
+    const trust = createCoreTrust({ mode: 'enforce', sslDir: sslDir({ 'certs/home.cer': der(held) }) });
+    await withCore(certs.self, async (origin) => {
+      const relay = await startCoreRelay({ coreOrigin: origin, haToken: 'token', trust });
+      try {
+        if (bound) assert.deepEqual(await relay.lookup('run-1').states(), []);
+        else await assert.rejects(relay.lookup('run-1').states(), { code: CERT_REFUSED });
+      } finally { relay.close(); }
+    });
+  }
+});
+
 // Nothing of a refused request reaches the server: not its headers, not the
 // token. The server counts the decrypted bytes it reads on each connection.
 
@@ -736,6 +771,36 @@ for (const site of Object.keys(TOKEN_SITES)) {
       // Over the WebSocket the token goes in a later message; over HTTP it is a header.
       assert.match(warned.text, /authorization: Bearer token/i);
       assert.match(late.text, /authorization: Bearer token/i);
+    }
+  });
+}
+
+/** `trust` with the judge's read of each socket's certificate throwing: a judge that cannot judge. */
+function unreadableCertificates(trust) {
+  const { agent } = trust.options;
+  const createConnection = agent.createConnection.bind(agent);
+  agent.createConnection = (options, callback) => {
+    const socket = createConnection(options, callback);
+    const peerCertificate = socket.getPeerCertificate.bind(socket);
+    // Node's own handshake code reads the detailed form; only the judge's plain read fails.
+    socket.getPeerCertificate = (detailed) => {
+      if (detailed) return peerCertificate(detailed);
+      throw new Error('certificate unreadable');
+    };
+    return socket;
+  };
+  return trust;
+}
+
+for (const mode of ['warn', 'enforce']) {
+  test(`${mode}: a judge that throws refuses the connection, sends nothing and says so; the process lives on`, async () => {
+    for (const site of Object.keys(TOKEN_SITES)) {
+      const logged = [];
+      const trust = unreadableCertificates(createCoreTrust({ mode, sslDir: sslDir(), log: (line) => { logged.push(line); } }));
+      const { got, bytes } = await countedRequest(site, trust);
+      assert.equal(got, CERT_REFUSED, site);
+      assert.equal(bytes, 0, site);
+      assert.match(logged.join('\n'), /^ERROR: Home Assistant's certificate could not be judged \(certificate unreadable\)/m, site);
     }
   });
 }

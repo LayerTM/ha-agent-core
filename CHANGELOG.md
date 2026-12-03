@@ -16,7 +16,11 @@ uses [Semantic Versioning](https://semver.org/).
   chain naming exactly the DNS names and IP addresses a certificate under `/ssl`
   names. A refused connection sends nothing, not even the request headers; the
   refusal is logged as an error, raised as a Home Assistant notification, and the
-  relay answers `502 core certificate refused`.
+  relay answers `502 core certificate refused`. Any other value of the option,
+  text or not, is logged as an error and enforced. In either mode, a certificate
+  that cannot be judged is refused and logged as an error.
+- A certificate file under `/ssl` may hold a single DER certificate as well as
+  PEM certificates.
 
 ### Changed
 
