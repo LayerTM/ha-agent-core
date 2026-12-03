@@ -15,9 +15,10 @@ const http = require('node:http');
 const https = require('node:https');
 const os = require('node:os');
 const path = require('node:path');
+const tls = require('node:tls');
 const { WebSocketServer } = require('ws');
 
-const { createCoreTrust, certificateNotice } = require('../server/prompt/core-trust');
+const { createCoreTrust, certificateNotice, CERT_REFUSED } = require('../server/prompt/core-trust');
 const { startCoreRelay } = require('../server/prompt/core-relay');
 
 let dir;
@@ -52,6 +53,30 @@ before(() => {
   for (const name of ['self', 'other']) {
     openssl(['req', '-x509', '-new', '-key', `${name}.key`, '-subj', '/CN=home.example.org', '-days', '2', '-out', `${name}.crt`]);
   }
+  // Certificates that name the home, as a public authority would issue them:
+  // `ca` stands for the authorities Node trusts.
+  const sans = {
+    leaf: 'DNS:home.example.org,IP:192.0.2.7',
+    renewed: 'DNS:home.example.org,IP:192.0.2.7',
+    wider: 'DNS:home.example.org,IP:192.0.2.7,DNS:other.example.org',
+    narrower: 'DNS:home.example.org',
+    bare: '',
+  };
+  for (const [name, san] of Object.entries(sans)) {
+    newKey(name);
+    openssl(['req', '-new', '-key', `${name}.key`, '-subj', '/CN=home.example.org', '-out', `${name}.csr`]);
+    const ext = [];
+    if (san) {
+      fs.writeFileSync(path.join(dir, `${name}.ext`), `subjectAltName=${san}\n`);
+      ext.push('-extfile', `${name}.ext`);
+    }
+    openssl(['x509', '-req', '-in', `${name}.csr`, '-CA', 'ca.crt', '-CAkey', 'ca.key', '-CAcreateserial', '-days', '2', ...ext, '-out', `${name}.crt`]);
+    certs[name] = made(name);
+  }
+  // The same names, signed by nobody anyone trusts.
+  newKey('twin');
+  openssl(['req', '-x509', '-new', '-key', 'twin.key', '-subj', '/CN=home.example.org', '-addext', `subjectAltName=${sans.leaf}`, '-days', '2', '-out', 'twin.crt']);
+  certs.twin = made('twin');
   certs.ca = read('ca.crt');
   certs.signed = made('signed');
   certs.self = made('self');
@@ -145,7 +170,10 @@ for (const site of Object.keys(SITES)) {
   test(`${site}: a chain to a trusted authority passes although the name cannot match`, async () => {
     const { reported, warnings } = await useSite(site, certs.signed, { ca: certs.ca });
     assert.deepEqual(reported, []);
-    assert.deepEqual(warnings, []);
+    // Said once, as information: enforce would refuse it.
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /^Home Assistant's certificate .* not bound to/);
+    assert.match(warnings[0], /pin it with core_certificate_sha256 \(a pin has to be set again at every renewal\)/);
   });
 
   test(`${site}: a self-signed certificate found under the ssl directory passes`, async () => {
@@ -464,4 +492,262 @@ test('the notice has one id, names the fingerprint and says how to check it befo
   assert.ok(notice.message.includes('openssl x509'));
   assert.ok(notice.message.includes('dismiss it yourself'));
   assert.ok(notice.message.includes('every certificate'));
+});
+
+// ENFORCE: the certificate must belong to this home, or nothing is sent.
+//   A. it is the pinned certificate; with no pin, a certificate under the ssl directory;
+//   B. with no pin, its chain leads to an authority Node trusts AND it names
+//      exactly what a certificate under the ssl directory names (a renewal);
+//   C. anything else is refused, before a byte of the request leaves.
+
+/** What an ENFORCE trust does with one certificate: 'accepted' or 'refused', and what it reported. */
+async function enforced(identity, trustOptions) {
+  const reported = [];
+  const logged = [];
+  let outcome;
+  await withCore(identity, async (origin, seen) => {
+    const log = (line) => { logged.push(line); };
+    const trust = createCoreTrust({
+      mode: 'enforce', sslDir: sslDir(), log, notify: async (found) => { reported.push(found); }, ...trustOptions,
+    });
+    const relay = await startCoreRelay({ coreOrigin: origin, haToken: 'token', trust, log });
+    try {
+      await relay.lookup('run-1').states();
+      assert.equal(seen.length, 1);
+      outcome = 'accepted';
+    } catch (err) {
+      assert.equal(err.code, CERT_REFUSED, err.stack);
+      assert.equal(seen.length, 0);
+      outcome = 'refused';
+    } finally {
+      relay.close();
+    }
+  });
+  await new Promise((r) => { setImmediate(r); });
+  return { outcome, reported, logged };
+}
+
+test('enforce A: the pinned certificate, or one under the ssl directory, is accepted', async () => {
+  assert.equal((await enforced(certs.self, { pin: certs.self.fingerprint })).outcome, 'accepted');
+  assert.equal((await enforced(certs.self, { sslDir: sslDir({ 'fullchain.pem': certs.self.cert }) })).outcome, 'accepted');
+  assert.equal((await enforced(certs.leaf, { ca: certs.ca, sslDir: sslDir({ 'fullchain.pem': certs.leaf.cert }) })).outcome, 'accepted');
+});
+
+test('enforce B: a trusted chain naming exactly what the ssl directory names is accepted (a renewal not yet served)', async () => {
+  const root = sslDir({ 'fullchain.pem': `${certs.renewed.cert}\n${certs.ca}` });
+  assert.equal((await enforced(certs.leaf, { ca: certs.ca, sslDir: root })).outcome, 'accepted');
+});
+
+test('enforce C: a trusted chain alone is refused, and so are names that differ in any way', async () => {
+  assert.equal((await enforced(certs.leaf, { ca: certs.ca })).outcome, 'refused');
+  for (const held of [certs.wider, certs.narrower]) {
+    assert.equal((await enforced(certs.leaf, { ca: certs.ca, sslDir: sslDir({ 'fullchain.pem': held.cert }) })).outcome, 'refused');
+  }
+  // Held certificate with more names, offered certificate with fewer: still not equal.
+  assert.equal((await enforced(certs.narrower, { ca: certs.ca, sslDir: sslDir({ 'fullchain.pem': certs.leaf.cert }) })).outcome, 'refused');
+});
+
+test('enforce C: the same names without a trusted chain are refused', async () => {
+  assert.equal((await enforced(certs.twin, { ca: certs.ca, sslDir: sslDir({ 'fullchain.pem': certs.leaf.cert }) })).outcome, 'refused');
+});
+
+test('enforce C: a certificate naming nothing is not bound by another that names nothing', async () => {
+  const root = sslDir({ 'fullchain.pem': `${certs.signed.cert}\n${certs.ca}` });
+  assert.equal((await enforced(certs.bare, { ca: certs.ca, sslDir: root })).outcome, 'refused');
+});
+
+test('enforce C: the pin is exclusive — a certificate under the ssl directory or a renewal does not pass beside another pin', async () => {
+  const pin = certs.other.fingerprint;
+  assert.equal((await enforced(certs.self, { pin, sslDir: sslDir({ 'fullchain.pem': certs.self.cert }) })).outcome, 'refused');
+  assert.equal((await enforced(certs.leaf, { pin, ca: certs.ca, sslDir: sslDir({ 'fullchain.pem': certs.renewed.cert }) })).outcome, 'refused');
+});
+
+test('enforce: a refusal is logged as an ERROR once per certificate and reported as refused', async () => {
+  const reported = [];
+  const logged = [];
+  const trust = createCoreTrust({
+    mode: 'enforce', sslDir: sslDir(), log: (line) => { logged.push(line); }, notify: async (found) => { reported.push(found); },
+  });
+  await withCore(certs.self, async (origin) => {
+    const relay = await startCoreRelay({ coreOrigin: origin, haToken: 'token', trust, log: () => {} });
+    try {
+      for (let i = 0; i < 2; i += 1) await assert.rejects(relay.lookup('run-1').states(), { code: CERT_REFUSED });
+    } finally { relay.close(); }
+  });
+  await new Promise((r) => { setImmediate(r); });
+  const errors = logged.filter((line) => line.startsWith('ERROR'));
+  assert.equal(errors.length, 1, logged.join('\n'));
+  assert.ok(errors[0].includes(certs.self.fingerprint), errors[0]);
+  assert.deepEqual(reported, [{ fingerprint: certs.self.fingerprint, refused: true }]);
+});
+
+test('enforce: a certificate put under the ssl directory after a refusal is accepted without a restart and dismisses the notice', async () => {
+  const root = sslDir();
+  const calls = [];
+  const trust = createCoreTrust({
+    mode: 'enforce', sslDir: root, notify: async () => { calls.push('raise'); }, withdraw: async () => { calls.push('dismiss'); },
+  });
+  await withCore(certs.self, async (origin) => {
+    const relay = await startCoreRelay({ coreOrigin: origin, haToken: 'token', trust });
+    try {
+      await assert.rejects(relay.lookup('run-1').states(), { code: CERT_REFUSED });
+      fs.writeFileSync(path.join(root, 'fullchain.pem'), certs.self.cert);
+      assert.deepEqual(await relay.lookup('run-1').states(), []);
+    } finally { relay.close(); }
+  });
+  await new Promise((r) => { setImmediate(r); });
+  assert.deepEqual(calls, ['raise', 'dismiss']);
+});
+
+test('warn: a certificate ENFORCE would refuse but a trusted chain lets through is said so once, without a notice', async () => {
+  const cases = [
+    [certs.leaf, { ca: certs.ca }, /not bound to/],
+    [certs.leaf, { ca: certs.ca, pin: certs.other.fingerprint }, /not the pinned certificate/],
+    [certs.self, { pin: certs.other.fingerprint, sslDir: sslDir({ 'fullchain.pem': certs.self.cert }) }, /not the pinned certificate/],
+  ];
+  for (const [identity, options, says] of cases) {
+    const reported = [];
+    const logged = [];
+    const trust = createCoreTrust({ sslDir: sslDir(), log: (line) => { logged.push(line); }, notify: async (found) => { reported.push(found); }, ...options });
+    await withCore(identity, async (origin) => {
+      const relay = await startCoreRelay({ coreOrigin: origin, haToken: 'token', trust, log: () => {} });
+      try {
+        for (let i = 0; i < 2; i += 1) assert.deepEqual(await relay.lookup('run-1').states(), []);
+      } finally { relay.close(); }
+    });
+    assert.deepEqual(reported, []);
+    const lines = logged.filter((line) => line.includes(identity.fingerprint));
+    assert.equal(lines.length, 1, logged.join('\n'));
+    assert.match(lines[0], says);
+    assert.match(lines[0], /core_certificate_check/);
+    assert.doesNotMatch(lines[0], /^(WARNING|ERROR)/);
+  }
+  // Bound by a renewal: nothing to say.
+  const logged = [];
+  const trust = createCoreTrust({ ca: certs.ca, sslDir: sslDir({ 'fullchain.pem': certs.renewed.cert }), log: (line) => { logged.push(line); } });
+  await withCore(certs.leaf, async (origin) => {
+    const relay = await startCoreRelay({ coreOrigin: origin, haToken: 'token', trust, log: () => {} });
+    try { await relay.lookup('run-1').states(); } finally { relay.close(); }
+  });
+  assert.deepEqual(logged, []);
+});
+
+test('an unknown mode is said so and enforced', async () => {
+  const logged = [];
+  const trust = createCoreTrust({ mode: 'off', sslDir: sslDir(), log: (line) => { logged.push(line); } });
+  assert.match(logged[0], /^ERROR: core_certificate_check/);
+  await withCore(certs.self, async (origin) => {
+    const relay = await startCoreRelay({ coreOrigin: origin, haToken: 'token', trust });
+    try { await assert.rejects(relay.lookup('run-1').states(), { code: CERT_REFUSED }); } finally { relay.close(); }
+  });
+});
+
+// Nothing of a refused request reaches the server: not its headers, not the
+// token. The server counts the decrypted bytes it reads on each connection.
+
+/** A TLS server that answers any HTTP request with `[]` and drops a WebSocket upgrade; it records what it read. */
+async function withCountingCore(identity, run) {
+  const connections = [];
+  let connected;
+  const firstConnection = new Promise((r) => { connected = r; });
+  const server = tls.createServer({ cert: identity.cert, key: identity.key }, (socket) => {
+    const entry = connections.at(-1);
+    socket.on('error', () => {});
+    socket.on('data', (data) => {
+      entry.bytes += data.length;
+      entry.text += data.toString('latin1');
+      if (!entry.text.includes('\r\n\r\n') || entry.answered) return;
+      entry.answered = true;
+      if (/^upgrade: websocket/im.test(entry.text)) socket.destroy();
+      else socket.end('HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]');
+    });
+  });
+  server.on('connection', (raw) => {
+    const entry = { bytes: 0, text: '', answered: false, closed: new Promise((r) => { raw.once('close', r); }) };
+    connections.push(entry);
+    connected();
+  });
+  server.on('tlsClientError', () => {});
+  await new Promise((r) => { server.listen(0, '127.0.0.1', r); });
+  try {
+    await run(`https://127.0.0.1:${server.address().port}`);
+    // Every connection the request made has ended: what it carried has been read.
+    await firstConnection;
+    await Promise.all(connections.map((c) => c.closed));
+    return connections;
+  } finally {
+    server.close();
+  }
+}
+
+// The three places that send the Home Assistant token, and how each says it was refused.
+const TOKEN_SITES = {
+  async 'a forwarded MCP request'(relay) {
+    const bearer = relay.issue('run-1', { basenames: [], cameras: [] });
+    const res = await fetch(`${relay.url}/api/mcp`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+      body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+    });
+    const body = await res.text();
+    return res.status === 502 && JSON.parse(body).error === 'core certificate refused' ? CERT_REFUSED : `${res.status} ${body}`;
+  },
+  async "the relay's own request"(relay) {
+    try { await relay.lookup('run-1').states(); return 'sent'; } catch (err) { return err.code || err.message; }
+  },
+  async 'the registry read over wss'(relay) {
+    try { await relay.lookup('run-1').aliases(['light.den']); return 'sent'; } catch (err) { return err.code || err.message; }
+  },
+};
+
+/** One request through `site` against an unknown self-signed Core; what the caller got and what the server read. */
+async function countedRequest(site, trust) {
+  let got;
+  const connections = await withCountingCore(certs.self, async (origin) => {
+    const relay = await startCoreRelay({ coreOrigin: origin, haToken: 'token', trust });
+    try { got = await TOKEN_SITES[site](relay); } finally { relay.close(); }
+  });
+  return { got, bytes: connections.reduce((n, c) => n + c.bytes, 0), text: connections.map((c) => c.text).join('') };
+}
+
+/** core-trust.js with the refusal deferred by one turn of the event loop: the broken form the counter must catch. */
+function deferredDestroyTrust() {
+  const source = fs.readFileSync(require.resolve('../server/prompt/core-trust'), 'utf8');
+  const marker = 'socket.destroy(refusal());';
+  assert.equal(source.split(marker).length, 2, 'the refusal is made at exactly one place');
+  const file = path.join(fs.mkdtempSync(path.join(dir, 'deferred-')), 'core-trust.js');
+  fs.writeFileSync(file, source.replace(marker, 'setImmediate(() => socket.destroy(refusal()));'));
+  return require(file).createCoreTrust;
+}
+
+for (const site of Object.keys(TOKEN_SITES)) {
+  test(`${site}: a refused certificate gets not one byte of the request, and the caller is told it was refused`, async () => {
+    const { got, bytes } = await countedRequest(site, createCoreTrust({ mode: 'enforce', sslDir: sslDir() }));
+    assert.equal(got, CERT_REFUSED);
+    assert.equal(bytes, 0);
+  });
+
+  test(`${site}: calibration — warn sends the request, and a refusal deferred by one tick lets it out`, async () => {
+    const warned = await countedRequest(site, createCoreTrust({ sslDir: sslDir() }));
+    assert.ok(warned.bytes > 0, 'warn: the server read the request');
+    const late = await countedRequest(site, deferredDestroyTrust()({ mode: 'enforce', sslDir: sslDir() }));
+    assert.ok(late.bytes > 0, 'deferred: the server read the request');
+    if (site !== 'the registry read over wss') {
+      // Over the WebSocket the token goes in a later message; over HTTP it is a header.
+      assert.match(warned.text, /authorization: Bearer token/i);
+      assert.match(late.text, /authorization: Bearer token/i);
+    }
+  });
+}
+
+test('the refused notice says nothing was sent, names the mode, and that a set pin is the only rule', () => {
+  const warned = certificateNotice('AA:BB');
+  const refused = certificateNotice('AA:BB', { refused: true });
+  assert.equal(refused.notification_id, warned.notification_id);
+  assert.match(refused.title, /was refused/);
+  assert.match(refused.message, /Nothing was sent/);
+  assert.match(refused.message, /`core_certificate_check` is `enforce`/);
+  assert.match(refused.message, /accepts that certificate only/);
+  assert.ok(refused.message.includes('AA:BB'));
+  for (const notice of [warned, refused]) assert.doesNotMatch(notice.message, /later version/);
 });
