@@ -95,7 +95,11 @@ function openStateStream({
       close: () => end(new Error('the state stream was closed')),
     };
 
-    ws.on('error', (err) => end(new Error(`the state stream could not be read: ${err.message}`, { cause: err })));
+    // The cause's code goes with it, as in ha-ws.js: a refused certificate is told apart from a network failure.
+    ws.on('error', (err) => {
+      const { code } = /** @type {NodeJS.ErrnoException} */ (err);
+      end(Object.assign(new Error(`the state stream could not be read: ${err.message}`, { cause: err }), code ? { code } : {}));
+    });
     ws.on('close', () => end(new Error('Home Assistant closed the state stream')));
     ws.on('message', (data) => {
       let msg;

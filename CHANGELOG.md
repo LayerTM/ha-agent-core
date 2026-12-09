@@ -8,18 +8,19 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- A confirmed write that acts on one entity more than once (for example "turn
-  the lights on, then off") no longer sends the later action before the earlier
-  one has taken effect. Home Assistant answers an intent tool after at most 0.2
-  seconds and finishes the call in the background, so both commands could reach
-  the device milliseconds apart and in either order. The later action now waits
-  until Home Assistant's state of the entity shows the earlier action's effect,
-  for at most 10 seconds after it was sent and never past the prompt time limit;
-  the states are read from one `subscribe_entities` subscription, opened only for
-  the entities acted on more than once. An effect not shown in time, or states
-  that cannot be read, fail the earlier action with an `error` that begins
-  `not observed:` (so the write answers `502 action_failed`), and the later
-  action still runs. A write that acts on each entity once is unchanged.
+- A confirmed write that turns one entity on or off and then acts on the same
+  entity id again (for example "turn the lights on, then off") no longer sends
+  the later action before the earlier one has taken effect. Home Assistant
+  answers an intent tool after at most 0.2 seconds and finishes the call in the
+  background, so both commands could reach the device milliseconds apart and in
+  either order. The later action now waits until Home Assistant's state of the
+  entity shows the state the earlier `HassTurnOn` or `HassTurnOff` sets, for at
+  most 10 seconds after it was sent and never past the prompt time limit; the
+  states are read from one `subscribe_entities` subscription, opened at the
+  first action that is held. An effect not shown in time, or states that cannot
+  be read, fail the earlier action with an `error` that begins `not observed:`
+  (so the write answers `502 action_failed`), and the later action still runs.
+  Any other action, and a write that acts on each entity once, are unchanged.
 
 ## [0.17.0] - 2026-12-04
 

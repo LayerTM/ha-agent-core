@@ -15,6 +15,7 @@ const { WebSocketServer } = require('ws');
 
 const { startCoreRelay } = require('../server/prompt/core-relay');
 const { execute } = require('../server/prompt/execute');
+const { openStateStream } = require('../server/prompt/state-stream');
 
 const HA_TOKEN = 'ha-llat-execute-order-0123456789';
 // How long Home Assistant's intent tool waits for the service call before it
@@ -35,6 +36,7 @@ async function withHouse({ states, reachesDeviceAfterMs, wsToken = HA_TOKEN, dro
   const history = [];
   const streams = [];
   let wsConnections = 0;
+  let wsOpenedAfterCalls = null;
   const timers = new Set();
   const later = (ms, f) => { const t = setTimeout(() => { timers.delete(t); f(); }, ms); timers.add(t); };
 
@@ -44,10 +46,11 @@ async function withHouse({ states, reachesDeviceAfterMs, wsToken = HA_TOKEN, dro
     }
   }
   function apply(id, intent, args) {
-    if (intent === 'HassLightSet') {
+    if (intent !== 'HassTurnOn' && intent !== 'HassTurnOff') {
       // An attribute changes, the state does not.
-      history.push(`apply ${id} brightness ${args.brightness}`);
-      emit(id, { a: { brightness: args.brightness } });
+      const [[attribute, value]] = Object.entries(args).filter(([k]) => k !== 'name');
+      history.push(`apply ${id} ${attribute} ${value}`);
+      emit(id, { a: { [attribute]: value } });
       return;
     }
     const state = intent === 'HassTurnOn' ? 'on' : 'off';
@@ -67,7 +70,7 @@ async function withHouse({ states, reachesDeviceAfterMs, wsToken = HA_TOKEN, dro
         res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }));
       };
       if (message.method === 'tools/list') {
-        reply({ tools: [{ name: 'HassTurnOn' }, { name: 'HassTurnOff' }, { name: 'HassLightSet' }] });
+        reply({ tools: [{ name: 'HassTurnOn' }, { name: 'HassTurnOff' }, { name: 'HassLightSet' }, { name: 'HassSetVolume' }] });
         return;
       }
       const { name, arguments: args } = message.params;
@@ -81,6 +84,7 @@ async function withHouse({ states, reachesDeviceAfterMs, wsToken = HA_TOKEN, dro
   const wss = new WebSocketServer({ server: core, path: '/api/websocket' });
   wss.on('connection', (ws) => {
     wsConnections += 1;
+    if (wsOpenedAfterCalls === null) wsOpenedAfterCalls = history.filter((h) => h.startsWith('call ')).length;
     const send = (o) => ws.send(JSON.stringify(o));
     ws.on('message', (data) => {
       const m = JSON.parse(data.toString('utf8'));
@@ -103,6 +107,7 @@ async function withHouse({ states, reachesDeviceAfterMs, wsToken = HA_TOKEN, dro
   try {
     return await fn({
       act: relay.act('run-o1'), watch: relay.watchStates('run-o1'), history, states, lines, wsConnections: () => wsConnections,
+      wsOpenedAfterCalls: () => wsOpenedAfterCalls,
     });
   } finally {
     for (const t of timers) clearTimeout(t);
@@ -240,20 +245,60 @@ test('a step Home Assistant refused is not waited for', async () => {
   });
 });
 
-test('an intent whose resulting state is not known waits for any change of its device', async () => {
+test('an intent whose resulting state is not known is neither held nor failed, though its device does not change', async () => {
+  // "Turn on the TV and set the volume to 20" with the TV already on: the turn-on
+  // changes nothing, so Home Assistant fires no state event for it.
+  const reach = () => 20;
+  await withHouse({ states: { 'media_player.tv': 'on' }, reachesDeviceAfterMs: reach }, async ({ act, watch, history, wsConnections }) => {
+    const started = Date.now();
+    const actions = await execute([
+      { intent: 'HassTurnOn', targets: ['media_player.tv'], data: {} },
+      { intent: 'HassSetVolume', targets: ['media_player.tv'], data: { volume_level: 20 } },
+    ], act, { observe: watch, effectWaitMs: 5000 });
+    assert.deepEqual(actions, [
+      { intent: 'HassTurnOn', target: 'media_player.tv', ok: true },
+      { intent: 'HassSetVolume', target: 'media_player.tv', ok: true },
+    ]);
+    assert.ok(Date.now() - started < 3000, 'not held to the bound');
+    assert.deepEqual(history.filter((h) => h.startsWith('call ')), ['call HassTurnOn media_player.tv', 'call HassSetVolume media_player.tv']);
+    assert.equal(wsConnections(), 0, 'nothing is watched for a step that is not held');
+  });
+});
+
+test('a step whose effect is not known is not held before a step whose effect is', async () => {
   const reach = (intent) => (intent === 'HassLightSet' ? 500 : 20);
-  await withHouse({ states: { 'light.desk': 'on' }, reachesDeviceAfterMs: reach }, async ({ act, watch, history, states }) => {
+  await withHouse({ states: { 'light.desk': 'on' }, reachesDeviceAfterMs: reach }, async ({ act, watch, history }) => {
     const actions = await execute([
       { intent: 'HassLightSet', targets: ['light.desk'], data: { brightness: 40 } },
       { intent: 'HassTurnOff', targets: ['light.desk'], data: {} },
-    ], act, { observe: watch });
+    ], act, { observe: watch, effectWaitMs: 5000 });
     assert.deepEqual(actions.map((a) => a.ok), [true, true]);
-    await sleep(100);
-    assert.deepEqual(history, [
-      'call HassLightSet light.desk', 'apply light.desk brightness 40', 'call HassTurnOff light.desk', 'apply light.desk off',
-    ]);
-    assert.equal(states['light.desk'], 'off');
+    assert.deepEqual(history, ['call HassLightSet light.desk', 'call HassTurnOff light.desk', 'apply light.desk off']);
   });
+});
+
+test('the state stream is opened at the first step that is held, not before the first step', async () => {
+  const reach = () => 20;
+  await withHouse({ states: { 'switch.b': 'off', 'light.a': 'off' }, reachesDeviceAfterMs: reach }, async ({ act, watch, wsOpenedAfterCalls }) => {
+    const actions = await execute([
+      { intent: 'HassTurnOn', targets: ['switch.b'], data: {} },
+      { intent: 'HassSetVolume', targets: ['light.a'], data: { volume_level: 1 } },
+      ...ON_THEN_OFF(['light.a']),
+    ], act, { observe: watch });
+    assert.deepEqual(actions.map((a) => a.ok), [true, true, true, true]);
+    assert.equal(wsOpenedAfterCalls(), 2, 'opened after the two steps that are not held, before the held one');
+  });
+});
+
+test('a state stream that cannot connect keeps the cause\'s code', async () => {
+  const probe = http.createServer();
+  await new Promise((r) => { probe.listen(0, '127.0.0.1', r); });
+  const { port } = probe.address();
+  await new Promise((r) => { probe.close(r); });
+  await assert.rejects(
+    openStateStream({ url: `ws://127.0.0.1:${port}/api/websocket`, token: HA_TOKEN, entityIds: ['light.a'] }),
+    { code: 'ECONNREFUSED' },
+  );
 });
 
 test('a state stream that ends during the wait says so on the earlier step, and the next step still runs', async () => {
