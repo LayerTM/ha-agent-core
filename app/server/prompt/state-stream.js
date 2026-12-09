@@ -27,8 +27,9 @@ const SUBSCRIPTION_ID = 1;
  *   the entity's state now (undefined when Home Assistant shows none) and how
  *   many events about it have arrived since the stream opened
  * @property {(entityId: string, test: (now: {version: number, state: string|undefined}) => boolean, atMs: number) => Promise<boolean>} until
- *   resolves true as soon as `test` holds for the entity's state, false at
- *   `atMs` (ms since the epoch) or when the stream ends first
+ *   resolves true as soon as `test` holds for the entity's state, false once
+ *   Date.now() has reached `atMs` (ms since the epoch), never before it, or when
+ *   the stream ends first
  * @property {() => string|null} failure why the stream ended, or null while it runs
  * @property {() => void} close
  */
@@ -86,9 +87,17 @@ function openStateStream({
             if (test(get(id))) finish(true);
             else if (failure !== null) finish(false);
           }
+          // A timer can fire a little before Date.now() reaches the time it was
+          // set for, so it is set again until that time has come: a caller that
+          // compares the clock with atMs after the wait sees it passed.
+          function expire() {
+            const left = atMs - Date.now();
+            if (left > 0) timer = setTimeout(expire, left);
+            else finish(false);
+          }
           waiters.add(check);
           check();
-          if (waiters.has(check)) timer = setTimeout(() => finish(false), Math.max(0, atMs - Date.now()));
+          if (waiters.has(check)) expire();
         });
       },
       failure: () => failure,

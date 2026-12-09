@@ -25,6 +25,12 @@ const DONE = { response_type: 'action_done', data: { targets: [], success: [], f
 
 const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
+// The bound a test sets when it shows a step is NOT held to it, and the time the
+// whole write must take less than to show that: far apart, so a slow machine
+// cannot make a step that was not held look held.
+const BOUND_MS = 10000;
+const WELL_BEFORE_BOUND_MS = BOUND_MS / 2;
+
 /**
  * A house: `states` is what Home Assistant shows; `reachesDeviceAfterMs(intent,
  * id)` is how long a command takes to reach the device and be applied, or null
@@ -201,8 +207,10 @@ test('the wait ends at the request deadline, not after it', async () => {
   const reach = (intent) => (intent === 'HassTurnOn' ? null : 20);
   await withHouse({ states: { 'light.porch': 'off' }, reachesDeviceAfterMs: reach }, async ({ act, watch }) => {
     const started = Date.now();
-    const actions = await execute(ON_THEN_OFF(['light.porch']), act, { observe: watch, deadline: started + 600 });
-    assert.ok(Date.now() - started < 2000, 'the 10 s bound was cut by the deadline');
+    // The deadline leaves the first step time to be sent even on a slow machine,
+    // and comes long before the 10 s bound.
+    const actions = await execute(ON_THEN_OFF(['light.porch']), act, { observe: watch, deadline: started + 1500 });
+    assert.ok(Date.now() - started < WELL_BEFORE_BOUND_MS, 'the 10 s bound was cut by the deadline');
     assert.equal(actions[0].error, 'not observed: Home Assistant accepted it, but light.porch did not show the change before the request ran out of time');
     assert.deepEqual(actions[1], { intent: 'HassTurnOff', target: 'light.porch', ok: false, error: 'not attempted: the request ran out of time' });
   });
@@ -212,9 +220,9 @@ test('a step that sets the state its device already shows is not held for an eve
   const reach = () => 20;
   await withHouse({ states: { 'light.porch': 'on' }, reachesDeviceAfterMs: reach }, async ({ act, watch }) => {
     const started = Date.now();
-    const actions = await execute(ON_THEN_OFF(['light.porch']), act, { observe: watch, effectWaitMs: 5000 });
+    const actions = await execute(ON_THEN_OFF(['light.porch']), act, { observe: watch, effectWaitMs: BOUND_MS });
     assert.deepEqual(actions.map((a) => a.ok), [true, true]);
-    assert.ok(Date.now() - started < 3000, 'not held to the bound');
+    assert.ok(Date.now() - started < WELL_BEFORE_BOUND_MS, 'not held to the bound');
   });
 });
 
@@ -236,12 +244,12 @@ test('a step Home Assistant refused is not waited for', async () => {
   await withHouse({ states: { 'light.porch': 'off' }, reachesDeviceAfterMs: () => null }, async ({ act, watch }) => {
     const refusing = async (intent, args) => (intent === 'HassTurnOn' ? { ok: false, error: 'refused' } : act(intent, args));
     const started = Date.now();
-    const actions = await execute(ON_THEN_OFF(['light.porch']), refusing, { observe: watch, effectWaitMs: 5000 });
+    const actions = await execute(ON_THEN_OFF(['light.porch']), refusing, { observe: watch, effectWaitMs: BOUND_MS });
     assert.deepEqual(actions, [
       { intent: 'HassTurnOn', target: 'light.porch', ok: false, error: 'refused' },
       { intent: 'HassTurnOff', target: 'light.porch', ok: true },
     ]);
-    assert.ok(Date.now() - started < 3000);
+    assert.ok(Date.now() - started < WELL_BEFORE_BOUND_MS);
   });
 });
 
@@ -254,24 +262,25 @@ test('an intent whose resulting state is not known is neither held nor failed, t
     const actions = await execute([
       { intent: 'HassTurnOn', targets: ['media_player.tv'], data: {} },
       { intent: 'HassSetVolume', targets: ['media_player.tv'], data: { volume_level: 20 } },
-    ], act, { observe: watch, effectWaitMs: 5000 });
+    ], act, { observe: watch, effectWaitMs: BOUND_MS });
     assert.deepEqual(actions, [
       { intent: 'HassTurnOn', target: 'media_player.tv', ok: true },
       { intent: 'HassSetVolume', target: 'media_player.tv', ok: true },
     ]);
-    assert.ok(Date.now() - started < 3000, 'not held to the bound');
+    assert.ok(Date.now() - started < WELL_BEFORE_BOUND_MS, 'not held to the bound');
     assert.deepEqual(history.filter((h) => h.startsWith('call ')), ['call HassTurnOn media_player.tv', 'call HassSetVolume media_player.tv']);
     assert.equal(wsConnections(), 0, 'nothing is watched for a step that is not held');
   });
 });
 
 test('a step whose effect is not known is not held before a step whose effect is', async () => {
-  const reach = (intent) => (intent === 'HassLightSet' ? 500 : 20);
+  // The brightness lands long after the write has answered, even on a slow machine.
+  const reach = (intent) => (intent === 'HassLightSet' ? WELL_BEFORE_BOUND_MS : 20);
   await withHouse({ states: { 'light.desk': 'on' }, reachesDeviceAfterMs: reach }, async ({ act, watch, history }) => {
     const actions = await execute([
       { intent: 'HassLightSet', targets: ['light.desk'], data: { brightness: 40 } },
       { intent: 'HassTurnOff', targets: ['light.desk'], data: {} },
-    ], act, { observe: watch, effectWaitMs: 5000 });
+    ], act, { observe: watch, effectWaitMs: BOUND_MS });
     assert.deepEqual(actions.map((a) => a.ok), [true, true]);
     assert.deepEqual(history, ['call HassLightSet light.desk', 'call HassTurnOff light.desk', 'apply light.desk off']);
   });
@@ -290,6 +299,29 @@ test('the state stream is opened at the first step that is held, not before the 
   });
 });
 
+test('a wait bounded by a time ends no earlier than that time, though a timer fires early', async () => {
+  // A timer can fire a millisecond before Date.now() reaches the time it was set
+  // for; a step that waited for the request deadline would then start before it.
+  await withHouse({ states: { 'light.a': 'off' }, reachesDeviceAfterMs: () => null }, async ({ watch }) => {
+    const stream = await watch(['light.a']);
+    const realSetTimeout = global.setTimeout;
+    global.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, Math.max(0, ms - 3), ...rest);
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        const atMs = Date.now() + 20;
+        // eslint-disable-next-line no-await-in-loop -- one bounded wait at a time
+        const seen = await stream.until('light.a', () => false, atMs);
+        const now = Date.now();
+        assert.equal(seen, false);
+        assert.ok(now >= atMs, `ended ${atMs - now} ms before its time`);
+      }
+    } finally {
+      global.setTimeout = realSetTimeout;
+      stream.close();
+    }
+  });
+});
+
 test('a state stream that cannot connect keeps the cause\'s code', async () => {
   const probe = http.createServer();
   await new Promise((r) => { probe.listen(0, '127.0.0.1', r); });
@@ -305,12 +337,12 @@ test('a state stream that ends during the wait says so on the earlier step, and 
   const reach = (intent) => (intent === 'HassTurnOn' ? 600 : 20);
   await withHouse({ states: { 'light.porch': 'off' }, reachesDeviceAfterMs: reach, dropStreamOnCall: true }, async ({ act, watch }) => {
     const started = Date.now();
-    const actions = await execute(ON_THEN_OFF(['light.porch']), act, { observe: watch, effectWaitMs: 5000 });
+    const actions = await execute(ON_THEN_OFF(['light.porch']), act, { observe: watch, effectWaitMs: BOUND_MS });
     assert.deepEqual(actions[0], {
       intent: 'HassTurnOn', target: 'light.porch', ok: false,
       error: 'not observed: Home Assistant accepted it, but its state could not be watched: Home Assistant closed the state stream',
     });
     assert.deepEqual(actions[1], { intent: 'HassTurnOff', target: 'light.porch', ok: true });
-    assert.ok(Date.now() - started < 3000, 'the wait ended with the stream, not at the bound');
+    assert.ok(Date.now() - started < WELL_BEFORE_BOUND_MS, 'the wait ended with the stream, not at the bound');
   });
 });
