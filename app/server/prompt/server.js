@@ -652,6 +652,9 @@ function createPromptApp({
   // How the core carries out a confirmed action in Home Assistant, for one run
   // (the relay's `act`); null without Home Assistant, and then nothing is written.
   actFor = null,
+  // How a confirmed write watches the devices it acts on more than once, for
+  // one run (the relay's `watchStates`); null without Home Assistant.
+  watchFor = null,
   // Whether Home Assistant accepts the add-on's token on the MCP path (the
   // relay's `mcpAuth`): 'ok', 'unauthorized', 'unreachable', or null when
   // nothing has answered yet.
@@ -1233,7 +1236,9 @@ function createPromptApp({
       if (mode === 'write') {
         let actions;
         try {
-          actions = await execute(intents, actFor(runId), { deadline: started + TIMEOUT_MS });
+          actions = await execute(intents, actFor(runId), {
+            deadline: started + TIMEOUT_MS, observe: watchFor ? watchFor(runId) : null,
+          });
         } finally {
           activeRuns -= 1;
         }

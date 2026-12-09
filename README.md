@@ -436,6 +436,25 @@ is recorded like any other (see the record above), and the `prompt[write]` line
 lists every action and how it ended:
 `actions=HassTurnOn(light.desk):ok,HassTurnOff(switch.fan):failed`.
 
+Home Assistant answers an intent tool once its service call has finished or
+after 0.2 seconds, whichever comes first, and finishes the call in the
+background, so its answer does not say the device has changed. When a later
+action of the same write acts on the same entity again, the earlier action is
+therefore held to its effect: the later one is sent once Home Assistant's state
+of the entity shows the earlier one's effect, or 10 seconds after the earlier one
+was sent, or at the prompt time limit, whichever comes first. The effect of
+`HassTurnOn` and `HassTurnOff` is the state they set (`on`/`off`; open or
+opening and closed or closing for a cover or valve; locked or locking and
+unlocked or unlocking for a lock); the effect of any other intent, or on any
+other domain, is any change of the entity's state. An entity that already shows
+the state the action sets fires no state event, so its action is not held. The
+states are read from one `subscribe_entities` subscription over the WebSocket
+API, opened with the add-on's Home Assistant token only for the entities a write
+acts on more than once; a write that acts on each entity once opens none and is
+not held. An effect not shown in time, or a subscription that cannot be read,
+fails the earlier action with an `error` that begins `not observed:`; the later
+action still runs.
+
 An action failed when Home Assistant did not answer it, answered with an error,
 or answered with an intent response that is an error or names the target under
 `data.failed`. The answer lists every action as

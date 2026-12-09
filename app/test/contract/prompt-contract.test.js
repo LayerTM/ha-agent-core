@@ -742,6 +742,49 @@ test('a write in which Home Assistant failed an action answers 502 action_failed
   assert.ok(line.endsWith(' actions=HassTurnOn(light.a):ok,HassTurnOn(light.b):failed,HassTurnOn(light.c):failed'), line);
 });
 
+test('a write that acts on one device twice watches that device, under its own run, and waits for it', async () => {
+  const watched = [];
+  const closed = [];
+  const watchFor = (runId) => async (entityIds) => {
+    watched.push({ runId, entityIds });
+    let shown = false;
+    return {
+      get: () => ({ version: shown ? 1 : 0, state: shown ? 'on' : 'off' }),
+      until: async (id, holds) => { shown = true; return holds({ version: 1, state: 'on' }); },
+      failure: () => null,
+      close: () => closed.push(runId),
+    };
+  };
+  const intents = [
+    { intent: 'HassTurnOn', targets: ['light.a', 'switch.b'], data: {} },
+    { intent: 'HassTurnOff', targets: ['light.a'], data: {} },
+  ];
+  const app = await listen(makeApp({ watchFor }));
+  try {
+    const res = await post({ mode: 'write', intents }, { url: `http://127.0.0.1:${app.address().port}` });
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).actions.map((a) => a.ok), [true, true, true]);
+    assert.deepEqual(watched, [{ runId: acted[0].runId, entityIds: ['light.a'] }], 'only the device acted on twice is watched');
+    assert.deepEqual(closed, [acted[0].runId], 'the stream ends with the write');
+  } finally {
+    app.close();
+  }
+});
+
+test('a write that acts on one device twice, where nothing can watch it, says the earlier step was not observed', async () => {
+  const intents = [
+    { intent: 'HassTurnOn', targets: ['light.a'], data: {} },
+    { intent: 'HassTurnOff', targets: ['light.a'], data: {} },
+  ];
+  const res = await post({ mode: 'write', intents });
+  assert.equal(res.status, 502);
+  assert.deepEqual((await res.json()).actions, [
+    { intent: 'HassTurnOn', target: 'light.a', ok: false, error: "not observed: Home Assistant accepted it, but its state could not be watched: nothing here reads Home Assistant's states" },
+    { intent: 'HassTurnOff', target: 'light.a', ok: true },
+  ]);
+  assert.equal(acted.length, 2, 'the later step still runs');
+});
+
 // --- cancellation and concurrency ---------------------------------------------------
 
 test('a client that disconnects cancels its run, and the slot is released', async () => {

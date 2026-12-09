@@ -76,4 +76,4 @@ function wsCommand({
   });
 }
 
-module.exports = { wsCommand };
+module.exports = { wsCommand, READ_TIMEOUT_MS, MAX_ANSWER_BYTES };
