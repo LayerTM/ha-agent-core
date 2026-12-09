@@ -350,6 +350,8 @@ async function start() {
     lookupFor: relay ? (runId) => relay.lookup(runId) : null,
     // How a confirmed action is carried out: by the relay itself, no agent.
     actFor: relay ? (runId) => relay.act(runId) : null,
+    // How a confirmed write watches the devices it acts on more than once.
+    watchFor: relay ? (runId) => relay.watchStates(runId) : null,
     // Whether Home Assistant accepts the add-on's token on the MCP path.
     haMcpAuth: relay ? () => relay.mcpAuth() : () => null,
     probeHa: relay ? () => relay.probeAuth() : async () => null,

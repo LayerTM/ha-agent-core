@@ -436,6 +436,29 @@ is recorded like any other (see the record above), and the `prompt[write]` line
 lists every action and how it ended:
 `actions=HassTurnOn(light.desk):ok,HassTurnOff(switch.fan):failed`.
 
+Home Assistant answers an intent tool once its service call has finished or
+after 0.2 seconds, whichever comes first, and finishes the call in the
+background, so its answer does not say the device has changed. A `HassTurnOn`
+or `HassTurnOff` on an entity that a later action of the same write acts on
+again is therefore held to its effect: the later action is sent once Home
+Assistant's state of the entity shows the state the earlier one sets, or 10
+seconds after the earlier one was sent, or at the prompt time limit, whichever
+comes first. Those states are `on` and `off` for the `light`, `switch`, `fan`,
+`input_boolean`, `siren`, `humidifier`, `automation` and `remote` domains, open
+or opening and closed or closing for a `cover` or `valve`, and locked or locking
+and unlocked or unlocking for a `lock`. Only these actions are held: any other
+intent, and these two on any other domain, are sent one after the other as Home
+Assistant answers them, because an action that changes nothing fires no state
+event and its effect could not be told from no effect. An entity that already
+shows the state the action sets is not held either, for the same reason. Actions
+are matched by entity id: a group and one of its members, or two entities of one
+device, are different entities here. The states are read from one
+`subscribe_entities` subscription over the WebSocket API, opened with the
+add-on's Home Assistant token at the first action that is held; a write with no
+such action opens none. An effect not shown in time, or a subscription that
+cannot be read, fails the earlier action with an `error` that begins
+`not observed:`; the later action still runs.
+
 An action failed when Home Assistant did not answer it, answered with an error,
 or answered with an intent response that is an error or names the target under
 `data.failed`. The answer lists every action as

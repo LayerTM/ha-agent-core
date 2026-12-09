@@ -39,6 +39,7 @@ const { haBasename } = require('./ha-tool-names');
 const { createStateNames } = require('./state-names');
 const { readExposedIds } = require('./exposure');
 const { readEntityAliases, coreWebSocketUrl } = require('./registry');
+const { openStateStream } = require('./state-stream');
 const { createCoreTrust, CERT_REFUSED } = require('./core-trust');
 
 // Exactly what the add-on needs, and nothing else.
@@ -416,6 +417,8 @@ function deny(res, status, message) {
  * @param {(opts: {token: string}) => Promise<Set<string>>} [opts.readExposed]  How that list is read (exposure.js unless a test stands in).
  * @param {(opts: {url: string, token: string, entityIds: string[], tls?: object}) => Promise<Map<string, string[]>>} [opts.readAliases]
  *   How the registry aliases are read, with the Home Assistant token (registry.js unless a test stands in).
+ * @param {(opts: {url: string, token: string, entityIds: string[], tls?: object, timeoutMs?: number}) => Promise<import('./state-stream').StateStream>} [opts.openStream]
+ *   How a write's state stream is opened, with the Home Assistant token (state-stream.js unless a test stands in).
  * @param {(msg: string) => void} [opts.log]
  * @param {(line: string) => void} [opts.record]  One audit line per tool call.
  * @param {number} [opts.authProbeEveryMs]  Probe the token at start and then this
@@ -444,6 +447,7 @@ function deny(res, status, message) {
  *     aliases: (entityIds: string[]) => Promise<Map<string, string[]>>,
  *   },
  *   act: (runId: string) => (basename: string, args: object) => Promise<{ok: boolean, error?: string}>,
+ *   watchStates: (runId: string) => (entityIds: string[], opts?: {timeoutMs?: number}) => Promise<import('./state-stream').StateStream>,
  * }>}
  *
  * The bearer is per RUN, not per boot: `issue(runId)` mints one and `revoke`
@@ -454,6 +458,7 @@ function deny(res, status, message) {
  */
 async function startCoreRelay({
   coreOrigin, haToken, supervisorToken = '', readExposed = readExposedIds, readAliases = readEntityAliases,
+  openStream = openStateStream,
   log = () => {}, record = () => {}, authProbeEveryMs = 0,
   deliveryDeadlineMs = DELIVERY_DEADLINE_MS,
   abandonedRequestMs = ABANDONED_REQUEST_MS,
@@ -1285,6 +1290,25 @@ async function startCoreRelay({
         const mark = answered.tooLarge ? ' (answer too large)' : (error === null ? '' : ' (failed)');
         record(describeCall(recorded, mark));
         return error === null ? { ok: true } : { ok: false, error };
+      };
+    },
+    // How a confirmed write watches the devices it acts on more than once
+    // (execute.js): the states of these entities as Home Assistant changes them,
+    // read with the Home Assistant token (state-stream.js). Recorded like every
+    // lookup; rejects when the stream cannot be opened.
+    watchStates(runId) {
+      return async function watch(entityIds, { timeoutMs } = {}) {
+        const call = { name: 'subscribe_entities', args: { entity_ids: entityIds }, runId };
+        try {
+          const stream = await openStream({
+            url: coreWebSocketUrl(coreOrigin), token: haToken, entityIds, tls: tlsOptions, timeoutMs,
+          });
+          record(describeCall(call, ' (lookup)'));
+          return stream;
+        } catch (err) {
+          record(describeCall(call, ' (lookup, failed)'));
+          throw err;
+        }
       };
     },
     // Whether Home Assistant accepts the token on the MCP path (see mcpAuth).
