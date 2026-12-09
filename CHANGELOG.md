@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- A later action of a confirmed write that waited until the prompt time limit
+  for an earlier action's effect could be sent a moment before that limit,
+  because a timer can fire just before the clock shows the time it was set
+  for. The wait now ends only once the limit has passed, so such an action is
+  reported as not attempted.
+
 ## [0.17.1] - 2026-12-09
 
 ### Fixed
