@@ -6,6 +6,29 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.17.2] - 2026-12-10
+
+### Security
+
+- `ws` 8.23.2 (was 8.23.1;
+  [release notes](https://github.com/websockets/ws/releases/tag/8.23.2)) fixes
+  two denial-of-service flaws a connected peer could trigger:
+  [GHSA-rx28-c24h-x234](https://github.com/websockets/ws/security/advisories/GHSA-rx28-c24h-x234)
+  (received frames kept large buffers alive until the process ran out of
+  memory) and
+  [GHSA-w7p6-25gg-jppr](https://github.com/websockets/ws/security/advisories/GHSA-w7p6-25gg-jppr)
+  (a malformed frame raised an uncaught exception). The console's terminal
+  socket uses `ws`; it accepts connections only from the Supervisor's ingress
+  gateway and from loopback, so only a client already let in through Home
+  Assistant could send such frames.
+
+### Changed
+
+- `qs` 6.17.2 (was 6.17.1, used by `express` to parse query strings;
+  [changelog](https://github.com/ljharb/qs/blob/main/CHANGELOG.md)) and
+  `@fontsource/jetbrains-mono` 5.3.1 (was 5.3.0; package metadata only, the
+  font files are unchanged).
+
 ### Fixed
 
 - A later action of a confirmed write that waited until the prompt time limit
