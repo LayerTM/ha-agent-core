@@ -43,9 +43,9 @@
     "@eslint/js": "10.0.1",
     "@types/busboy": "1.5.5",
     "@types/express": "5.0.6",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@types/ws": "8.18.2",
-    "eslint": "10.16.0",
+    "eslint": "10.17.0",
     "globals": "17.15.0",
     "typescript": "7.0.2"
   },
