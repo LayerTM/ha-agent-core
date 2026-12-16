@@ -316,8 +316,13 @@ async function untilHeld(which, done, what, ms = 20000) {
   }
 }
 // Whether one more answer of a share's size fits: what an agent's next call depends on.
-const full = (held) => held + LARGE_SHARE * MIB > HELD_MIB * MIB;
-const hasRoom = (held) => !full(held);
+const hasRoom = (held) => held + LARGE_SHARE * MIB <= HELD_MIB * MIB;
+// Whether a budget holds exactly `bytes`: all of what the answers a test opened have
+// brought in. Having no room left is not that moment: an answer is taken as it is
+// read, so the room can run out while its tail is still arriving, and an answer asked
+// for then races that tail for the room. Whichever passes the bound is refused, and
+// a test that waited only for the room would measure that race instead of its own.
+const holds = (bytes) => (held) => held === bytes;
 // Both budgets are the process's, and a relay gives a share back only once it has seen
 // the connection close, which can be after the test that closed it has ended. A test
 // that starts on what an earlier one still holds would measure that instead of its own.
@@ -882,7 +887,7 @@ for (const [how, keepsSending] of [['says nothing', false], ['keeps sending byte
     try {
       const body = shareBody(5);
       answerRpc = (r, res) => sendJson(res, body);
-      await untilHeld('agents', full, 'its share, taken');
+      await untilHeld('agents', holds(Buffer.byteLength(body)), 'its whole answer, taken');
       assert.equal((await soon(agentCall(CALL), 'while it holds its share')).status, 502);
       await untilHeld('agents', hasRoom, 'its share, given back at the deadline');
       assert.equal((await soon(agentCall(CALL), 'past the deadline', 20000)).status, 200);
@@ -932,17 +937,18 @@ test('an answer that stalls on its way to an agent is given up on', async () => 
 
 test('the core\'s own answers share a budget of their own', async () => {
   let stalled = null;
+  const head = '{"jsonrpc":"2.0"';
   answerRpc = (rpc, res) => {
     if (rpc.method === 'tools/list') return defaultRpc(rpc, res);
     if (stalled === null) {
       stalled = res;
-      return writeAndStall(res, '{"jsonrpc":"2.0"', LARGE_SHARE);
+      return writeAndStall(res, head, LARGE_SHARE);
     }
     return sendJson(res, shareBody(rpc.id));
   };
   const act = relay.act('run');
   const first = act('HassTurnOn', {});
-  await untilHeld('own', full, 'the first action\'s share, taken');
+  await untilHeld('own', holds(head.length + LARGE_SHARE * MIB), 'the first action\'s whole answer, taken');
   const second = await soon(act('HassTurnOn', {}), 'the second action', 20000);
   assert.equal(second.ok, false);
   assert.match(second.error, /too large/);
@@ -971,7 +977,7 @@ test('a whole event an agent has not read still counts against the budget', asyn
     const res = await soon(first.answered, 'the stream');
     const body = shareBody(5);
     answerRpc = (rpc, r) => sendJson(r, body);
-    await untilHeld('agents', full, 'the unread event, counted');
+    await untilHeld('agents', holds(Buffer.byteLength(event)), 'the whole unread event, counted');
     const second = await soon(agentCall(CALL), 'the second answer', 20000);
     assert.equal(second.status, 502);
     assert.match(second.text, /too large/);
@@ -987,16 +993,17 @@ test('a whole event an agent has not read still counts against the budget', asyn
 
 test('an agent not reading an event loses the stream at the deadline, and its share', async () => {
   const short = await shortRelay({ deliveryDeadlineMs: 1000 });
+  const event = sseOf(5, 'z'.repeat(LARGE_SHARE * MIB));
   answerRpc = (rpc, res) => {
     streamHead(res);
-    res.write(sseOf(5, 'z'.repeat(LARGE_SHARE * MIB)));
+    res.write(event);
   };
   const open = openAgent(CALL, SSE, short);
   try {
     const res = await soon(open.answered, 'the stream');
     const body = shareBody(5);
     answerRpc = (rpc, r) => sendJson(r, body);
-    await untilHeld('agents', full, 'the unread event, counted');
+    await untilHeld('agents', holds(Buffer.byteLength(event)), 'the whole unread event, counted');
     await untilHeld('agents', hasRoom, 'the share, given back at the deadline');
     assert.equal((await soon(agentCall(CALL), 'the next answer', 20000)).status, 200);
     res.resume();
@@ -1416,7 +1423,7 @@ test('streams of wide characters and a JSON answer share one budget, in bytes', 
   second.answered.catch(() => {});
   try {
     // 12 MiB held: there is no room for 6 more, though they are only 2 MiB of units each.
-    await untilHeld('agents', full, 'both streams, counted in bytes');
+    await untilHeld('agents', holds(2 * Buffer.byteLength(wideEvent(6))), 'both streams, counted in bytes');
     assert.equal(stalled.length, 2);
     const body = shareBody(5);
     answerRpc = (rpc, res) => sendJson(res, body);
