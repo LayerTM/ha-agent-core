@@ -34,7 +34,7 @@
     "busboy": "1.6.0",
     "express": "5.3.0",
     "node-pty": "1.1.0",
-    "ws": "8.23.2"
+    "ws": "8.23.3"
   },
   "allowScripts": {
     "node-pty": true
