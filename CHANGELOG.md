@@ -6,6 +6,21 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.17.3] - 2026-12-17
+
+### Changed
+
+- `playwright-core` 1.66.0 (was 1.65.2;
+  [release notes](https://github.com/microsoft/playwright/releases/tag/v1.66.0)),
+  used by the dashboard screenshot helper. None of the release's breaking
+  changes touch the calls the helper makes: it launches the system Chromium,
+  sets the session in local storage before navigation and waits with a
+  synchronous page predicate.
+- `ws` 8.23.3 (was 8.23.2;
+  [release notes](https://github.com/websockets/ws/releases/tag/8.23.3)), used
+  by the console's terminal socket: protocol conformance fixes in the opening
+  handshake and extension negotiation; no security advisory.
+
 ## [0.17.2] - 2026-12-10
 
 ### Security
