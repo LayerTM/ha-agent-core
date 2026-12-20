@@ -21,6 +21,7 @@ const { resolveCoreTarget } = require('./core-target');
 const { createCoreTrust, trustSettings, certificateNotice, NOTICE_ID } = require('./core-trust');
 const { startCoreRelay } = require('./core-relay');
 const { createSessionPool } = require('./session-pool');
+const { readSnapshot } = require('./snapshot');
 const { READ_HA_BASENAMES } = require('./run');
 const { boundAddress } = require('../listen');
 const { readCoreVersion } = require('../core-version');
@@ -246,6 +247,7 @@ async function start() {
     });
     relay = await startCoreRelay({
       trust, coreOrigin: coreTarget.origin, haToken, supervisorToken: process.env.SUPERVISOR_TOKEN || '', log, record: audit, authProbeEveryMs: MCP_AUTH_PROBE_MS,
+      takeSnapshot: (entity, door) => readSnapshot(entity, door, WORK_DIR),
     });
     log(`core relay on 127.0.0.1:${relay.port}`);
   }
@@ -299,9 +301,9 @@ async function start() {
       sessionPool = createSessionPool({
         log,
         hooks: {
-          async open() {
+          async open({ cameras = [] } = {}) {
             if (!relay) return { token: '', mcpConfigPath: null, dir: null };
-            const bearer = relay.issueSession({ basenames: READ_HA_BASENAMES });
+            const bearer = relay.issueSession({ basenames: READ_HA_BASENAMES, lookAt: cameras });
             const dir = path.join(RUNS_DIR, `session-${crypto.randomBytes(6).toString('hex')}`);
             try {
               await fsp.mkdir(dir, { recursive: true, mode: 0o700 });

@@ -18,7 +18,8 @@
 //       its own, whose stdout carries only that turn's whole lines.
 //   (d) A session serves only reads with the same command line (model,
 //       language, surface, memory, schema, stream flag — everything but the
-//       per-run MCP configuration path) and the same caller.
+//       per-run MCP configuration path), the same caller and the same cameras:
+//       the session listed its tools, the camera tool with them, when it started.
 //
 // The pool never starts a session on its own: a fresh read that succeeded
 // starts one in the background for the reads after it.
@@ -78,7 +79,7 @@ function killProcessGroup(child) {
 
 /**
  * hooks: {
- *   open(): Promise<{token: string, mcpConfigPath: string|null, dir: string|null}>   a session bearer + its MCP config
+ *   open({cameras}): Promise<{token: string, mcpConfigPath: string|null, dir: string|null}>   a session bearer + its MCP config
  *   close(handle): Promise<void>                                                   revoke it, remove its files
  *   bind(token, runToken): boolean                                                 lend it one run for one turn
  *   unbind(token): void
@@ -238,10 +239,10 @@ function createSessionPool({
 
   return {
     // Everything that decides what a run is, except the per-run MCP configuration
-    // path, plus the caller.
-    keyFor(command, mcpConfigPath, caller) {
+    // path, plus the caller and the cameras its tool lists.
+    keyFor(command, mcpConfigPath, caller, cameras) {
       const args = command.args.map((a) => (mcpConfigPath && a === mcpConfigPath ? MCP_PLACEHOLDER : a));
-      return crypto.createHash('sha256').update(JSON.stringify([args, command.env || {}, String(caller)])).digest('hex');
+      return crypto.createHash('sha256').update(JSON.stringify([args, command.env || {}, String(caller), cameras || []])).digest('hex');
     },
     take(key, runToken) {
       const s = sessions.get(key);
@@ -253,8 +254,9 @@ function createSessionPool({
       return turn;
     },
     // Start a session for `key` in the background. `launch(mcpConfigPath)` spawns
-    // the process and returns { child, release }. Never rejects.
-    async spawn(key, launch) {
+    // the process and returns { child, release }. `opening` is what the session's
+    // bearer is opened for. Never rejects.
+    async spawn(key, launch, opening = {}) {
       if (closed || sessions.has(key)) return;
       if (!hooks.usable()) return;
       if (sessions.size >= cap) {
@@ -273,7 +275,7 @@ function createSessionPool({
       const ours = () => !closed && sessions.get(key) === slot;
       let handle;
       try {
-        handle = await hooks.open();
+        handle = await hooks.open(opening);
       } catch (err) {
         slot.kill();
         log(`warm session not started: ${err.message}`);

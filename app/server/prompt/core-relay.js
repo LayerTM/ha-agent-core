@@ -41,6 +41,7 @@ const { readExposedIds } = require('./exposure');
 const { readEntityAliases, coreWebSocketUrl } = require('./registry');
 const { openStateStream } = require('./state-stream');
 const { createCoreTrust, CERT_REFUSED } = require('./core-trust');
+const { LOOK_AT_CAMERA, MAX_LOOKS, toolFor, addTool, pictureAnswer, textAnswer } = require('./camera-tool');
 
 // Exactly what the add-on needs, and nothing else.
 const MCP_PATH = '/api/mcp';
@@ -427,10 +428,12 @@ function deny(res, status, message) {
  * @param {number} [opts.abandonedRequestMs]  How long a tool may outlive the agent that called it.
  * @param {number} [opts.maxUnansweredRequests]  How many POSTs may wait for Home Assistant to answer.
  * @param {number} [opts.answerStallMs]  How long Home Assistant may go silent mid-answer.
+ * @param {(entity: string, door: {url: string, token: string}) => Promise<Buffer|null>} [opts.takeSnapshot]
+ *   How look_at_camera gets a picture: through this relay, by the one-camera bearer it is handed (snapshot.js).
  * @param {{options: object}} [opts.trust]  How Core's certificate is judged over TLS (core-trust.js).
  * @returns {Promise<{
  *   url: string, port: number, issue: (runId: string) => string,
- *   issueSession: (may?: {basenames?: string[]}) => string,
+ *   issueSession: (may?: {basenames?: string[], lookAt?: import('./camera-tool').Camera[]}) => string,
  *   bindSession: (sessionToken: string, runToken: string) => boolean,
  *   unbindSession: (sessionToken: string) => void,
  *   revokeSession: (sessionToken: string) => void,
@@ -464,6 +467,7 @@ async function startCoreRelay({
   abandonedRequestMs = ABANDONED_REQUEST_MS,
   maxUnansweredRequests = MAX_UNANSWERED_REQUESTS,
   answerStallMs = ANSWER_STALL_MS,
+  takeSnapshot = async () => null,
   trust = createCoreTrust({ log }),
 }) {
   // Whether Home Assistant accepts the add-on's token on the MCP path, from the
@@ -507,7 +511,10 @@ async function startCoreRelay({
   // request names at most one). Both are given when the bearer is minted, so
   // there is no moment in which a live bearer means less than it will mean later.
   // An entry with an empty set may call nothing and read nothing: unset refuses.
-  /** @typedef {{runId: string, basenames: Set<string>, cameras: Set<string>, ended: boolean, idle?: boolean}} RunEntry */
+  // `looks` is what the run may look at with look_at_camera, and how many pictures
+  // it has left; null when it was given no cameras, and then it has no such tool.
+  /** @typedef {{runId: string, basenames: Set<string>, cameras: Set<string>, looks: Looks|null, ended: boolean, idle?: boolean}} RunEntry */
+  /** @typedef {{tool: {name: string}, cameras: Set<string>, left: number}} Looks */
   /** @type {Map<string, RunEntry>} */
   const runs = new Map();
   // A warm session's bearer: one agent process serves several runs in turn, so
@@ -524,6 +531,40 @@ async function startCoreRelay({
   const awaiting = new Map();
   let unansweredRequests = 0;
   const openUpstreams = new Set();
+
+  function looksFor(lookAt) {
+    if (lookAt.length === 0) return null;
+    return { tool: toolFor(lookAt), cameras: new Set(lookAt.map((c) => c.entity_id)), left: MAX_LOOKS };
+  }
+
+  // One look_at_camera call. The run's own list is the permission. The picture is
+  // then read through the camera door below, so it is fetched, judged and recorded
+  // as every camera read is, by a bearer for that one camera that lives for that one
+  // read: the agent's bearer does not open the door, or it could pass the limit.
+  async function look(run, args) {
+    const entity = args && typeof args === 'object' ? args.entity_id : undefined;
+    if (typeof entity !== 'string' || !run.looks.cameras.has(entity)) {
+      log(`relay refused ${LOOK_AT_CAMERA}: run ${run.runId} was not given that camera`);
+      return textAnswer('That is not one of the cameras this question may look at. They are in the description of this tool.');
+    }
+    if (run.looks.left <= 0) {
+      return textAnswer(`The limit of ${MAX_LOOKS} pictures for one question is reached. Answer from what you have.`);
+    }
+    run.looks.left -= 1;
+    const token = crypto.randomBytes(32).toString('base64url');
+    runs.set(token, { runId: run.runId, basenames: new Set(), cameras: new Set([entity]), looks: null, ended: false });
+    let picture = null;
+    try {
+      const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+      picture = await takeSnapshot(entity, { url: `http://127.0.0.1:${port}`, token });
+    } catch (err) {
+      log(`${LOOK_AT_CAMERA}: ${err.message}`);
+    } finally {
+      runs.delete(token);
+    }
+    return pictureAnswer(picture)
+      || textAnswer(`No picture could be taken from ${entity}. Say that you could not see it; do not guess.`);
+  }
 
   // The end of a run's life settles the calls it never got an answer to. A call
   // Home Assistant never answered is still something the run asked for, and
@@ -651,7 +692,21 @@ async function startCoreRelay({
           deny(res, 401, 'run ended');
           return;
         }
-        const verdict = judgeClientBody(body.toString('utf8'), entry.basenames);
+        const verdict = judgeClientBody(body.toString('utf8'), entry.basenames, entry.looks ? LOOK_AT_CAMERA : null);
+        const { own } = verdict;
+        if (own) {
+          if (entry.idle) {
+            log(`relay refused ${req.method} ${pathname}: a warm session between turns called a tool`);
+            deny(res, 401, 'between turns');
+            return;
+          }
+          look(entry, own.args).then((result) => {
+            if (res.destroyed) return;
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ jsonrpc: '2.0', id: own.id, result }));
+          });
+          return;
+        }
         if (verdict.forward === true) {
           // Before anything is recorded as sent: this one goes nowhere. Only a call of a
           // tool: the rest cannot pile up, and an agent still needs them to start.
@@ -681,7 +736,8 @@ async function startCoreRelay({
             pending.set(String(call.id), { ...call, runId });
           }
           const answerable = (verdict.calls || []).filter((call) => call.answerable);
-          forward(req, res, pathname, body, observerFor(runId), runId, { mayRunTool: callsTool, late: lateLines(answerable, runId), run: entry, callIds: answerable.map((call) => call.id), batch: verdict.batch });
+          const { lists } = verdict;
+          forward(req, res, pathname, body, observerFor(runId), runId, { mayRunTool: callsTool, late: lateLines(answerable, runId), run: entry, callIds: answerable.map((call) => call.id), batch: verdict.batch, rewrite: lists && lists.length > 0 ? (text) => addTool(text, lists, entry.looks.tool) : undefined });
           return;
         }
         res.writeHead(verdict.status, verdict.type ? { 'content-type': verdict.type } : {});
@@ -705,7 +761,7 @@ async function startCoreRelay({
     record(capBytes(`camera run=${runId}${mark}: ${pathname.slice(CAMERA_PREFIX.length)}`, LINE_CAP));
   }
 
-  function forward(req, res, pathname, body, observe, runId, { mayRunTool, late, run, callIds, batch }) {
+  function forward(req, res, pathname, body, observe, runId, { mayRunTool, late, run, callIds, batch, rewrite = (text) => text }) {
     // The agent left while its request was being read; nothing was sent for it.
     if (res.destroyed) return;
     // What this answer holds of the budget. The response owns it: every way an
@@ -870,7 +926,7 @@ async function startCoreRelay({
             }, answerStallMs);
             stallTimer.unref();
           };
-          const sse = createSseFilter(write, observe);
+          const sse = createSseFilter(write, observe, rewrite);
           res.on('drain', () => {
             upRes.resume();
             watchHeldEvent();
@@ -919,7 +975,7 @@ async function startCoreRelay({
               return;
             }
             const text = raw.toString('utf8');
-            const kept = filterServerJson(text, observe);
+            const kept = rewrite(filterServerJson(text, observe));
             if (kept === '') {
               delete out['content-type'];
               delete out['content-length'];
@@ -1138,7 +1194,8 @@ async function startCoreRelay({
     url: `http://127.0.0.1:${port}`,
     port,
     // A bearer for one run, carrying what that run may do. `cameras` are the
-    // entities the run may read. Anything absent means the run may not: this is
+    // entities the run may read itself, `lookAt` the ones it may look at with
+    // look_at_camera ({entity_id, name, area}). Anything absent means the run may not: this is
     // the only place a bearer is created, so there is no window in which it means
     // more.
     //
@@ -1148,20 +1205,22 @@ async function startCoreRelay({
     // may legitimately carry `__` (`INTENT_RE` in security.js allows `_`), and
     // storing it verbatim would refuse every call of that run while the adapter
     // allowed it: fail-closed, silent, and impossible to see from either side.
-    issue(runId, { basenames = [], cameras = [] } = {}) {
+    issue(runId, { basenames = [], cameras = [], lookAt = [] } = {}) {
       const token = crypto.randomBytes(32).toString('base64url');
       runs.set(token, {
         runId,
         basenames: new Set([...basenames].map(haBasename)),
         cameras: new Set(cameras),
+        looks: looksFor(lookAt),
         ended: false,
       });
       return token;
     },
     revoke(token) {
       const entry = runs.get(token);
-      runs.delete(token);
       if (entry === undefined) return;
+      // With it goes the bearer of a look still being taken.
+      for (const [t, e] of runs) if (e.runId === entry.runId) runs.delete(t);
       // A session still bound to this run is between turns from now on.
       for (const s of sessions.values()) if (s.current === entry) s.current = null;
       entry.ended = true;
@@ -1169,9 +1228,9 @@ async function startCoreRelay({
       settleUnanswered(entry.runId);
     },
     // A warm session's bearer: minted unbound, with the basenames its process may
-    // list (the read allowlist). `bindSession` lends it one live run for one turn;
+    // list (the read allowlist, and look_at_camera for `lookAt`). `bindSession` lends it one live run for one turn;
     // `unbindSession` takes it back; `revokeSession` ends it.
-    issueSession({ basenames = [] } = {}) {
+    issueSession({ basenames = [], lookAt = [] } = {}) {
       const token = crypto.randomBytes(32).toString('base64url');
       sessions.set(token, {
         current: null,
@@ -1179,6 +1238,7 @@ async function startCoreRelay({
           runId: `session-${crypto.randomBytes(4).toString('hex')}`,
           basenames: new Set([...basenames].map(haBasename)),
           cameras: new Set(),
+          looks: looksFor(lookAt),
           ended: false,
           idle: true,
         },

@@ -25,6 +25,8 @@ const { webGrant } = require('./web');
 
 const { run, TIMEOUT_MS, safeLangTag, READ_HA_BASENAMES } = require('./run');
 const { execute } = require('./execute');
+const { CAMERA_ENTITY_RE, validateCameras } = require('./camera-tool');
+const { fetchSnapshot, resizeSnapshot } = require('./snapshot');
 
 const MAX_PROMPT_BYTES = 8 * 1024;
 const MAX_BODY_BYTES = 64 * 1024;
@@ -89,7 +91,7 @@ const PROTECT_SECRETS_LEVELS = new Set(['kernel', 'cli-only', 'off']);
 
 const BODY_KEYS = new Set([
   'prompt', 'mode', 'conversation_id', 'intents', 'confirmation', 'image_entity', 'stream', 'language',
-  'surface', 'edit_automation', 'memory', 'web',
+  'surface', 'edit_automation', 'memory', 'web', 'cameras',
 ]);
 
 // A version published on /api/status is a plain token, whatever the agent printed.
@@ -109,11 +111,6 @@ function lastDelta(text, emittedLen, replaced, modelText) {
   if (replaced && emittedLen > 0) return `${modelText.slice(emittedLen)}\n\n${text}`;
   return text.slice(emittedLen);
 }
-
-// Camera vision: only a well-formed `camera.<object_id>` may be snapshotted, the
-// image is capped, and the integration must only pass cameras exposed to Assist.
-const CAMERA_ENTITY_RE = /^camera\.[a-z0-9_]{1,120}$/;
-const SNAPSHOT_CAP_BYTES = 8 * 1024 * 1024;
 
 // Boundary backstop for unconfirmed (`confirmation:"auto"`) writes. The
 // integration does the fine-grained, metadata-aware risk classification (it has
@@ -536,59 +533,6 @@ function fileStore(file) {
       return chain;
     },
   };
-}
-
-// Downscale a snapshot to ~1024px on the long edge and re-encode JPEG, so a
-// multi-megapixel camera frame does not blow up Claude's vision token cost.
-// Best-effort via the bundled ImageMagick; on ANY failure (magick missing, a
-// non-image, a timeout) the original file is used unchanged — vision still
-// works, just costlier. Output stays 0600.
-async function resizeSnapshot(srcFile, workDir, execImpl = execFile) {
-  const out = path.join(workDir, `snap-${crypto.randomBytes(9).toString('hex')}.jpg`);
-  try {
-    await /** @type {Promise<void>} */ (new Promise((resolve, reject) => {
-      // `1024x1024>` = shrink to fit only if larger; never upscale. execImpl
-      // passes args literally (no shell), so the `>` is a plain argument.
-      execImpl('magick', [srcFile, '-resize', '1024x1024>', '-quality', '85', out],
-        { timeout: 15000 }, (err) => (err ? reject(err) : resolve()));
-    }));
-    if ((await fsp.stat(out)).size === 0) throw new Error('empty output');
-    await fsp.chmod(out, 0o600);
-    await fsp.rm(srcFile, { force: true });
-    return out;
-  } catch {
-    await fsp.rm(out, { force: true }).catch(() => {});
-    return srcFile;
-  }
-}
-
-// Fetch a camera's current snapshot with the (restricted) HA token and write it
-// to a 0600 temp file in workDir, downscaled for a sane vision token cost.
-// Returns the file path, or null on any failure (no image → the model just
-// answers without vision). Bounded by SNAPSHOT_CAP_BYTES.
-async function fetchSnapshot(entity, relay, workDir, fetchImpl = fetch) {
-  if (!relay || !relay.url || !relay.token || !CAMERA_ENTITY_RE.test(entity)) return null;
-  let resp;
-  try {
-    // Through the loopback relay, which holds the HA token and owns how Core is
-    // reached — including when Core terminates TLS itself. (ClaudeInHA#47)
-    resp = await fetchImpl(`${relay.url}/api/camera_proxy/${entity}`, {
-      headers: { Authorization: `Bearer ${relay.token}` },
-      signal: AbortSignal.timeout(10000),
-    });
-  } catch {
-    return null;
-  }
-  if (!resp.ok) return null;
-  const buf = Buffer.from(await resp.arrayBuffer());
-  if (buf.length === 0 || buf.length > SNAPSHOT_CAP_BYTES) return null;
-  const file = path.join(workDir, `snap-${crypto.randomBytes(9).toString('hex')}.jpg`);
-  try {
-    await fsp.writeFile(file, buf, { mode: 0o600 });
-  } catch {
-    return null;
-  }
-  return resizeSnapshot(file, workDir);
 }
 
 // The model for one read. Every per-type option is optional and falls back to
@@ -1102,6 +1046,21 @@ function createPromptApp({
         imageEntity = body.image_entity;
       }
 
+      // The cameras this read may look at when the model decides to
+      // (camera-tool.js): a ceiling the caller sets, like image_entity's one camera.
+      let cameras;
+      if (body.cameras !== undefined) {
+        if (mode !== 'read') {
+          return sendError(res, 'mode_mismatch', { message: 'cameras is only valid with mode "read"', field: 'cameras' });
+        }
+        if (imageEntity) {
+          return sendError(res, 'invalid_field', { message: 'cameras and image_entity cannot be sent together', field: 'cameras' });
+        }
+        const checked = validateCameras(body.cameras);
+        if (!checked.ok) return sendError(res, 'invalid_field', { message: checked.error, field: 'cameras' });
+        ({ cameras } = checked);
+      }
+
       // A read that may use the web (see web.js): answer-only and house-blind,
       // so it carries nothing of the home and is never a write.
       if (body.web !== undefined && typeof body.web !== 'boolean') {
@@ -1112,7 +1071,7 @@ function createPromptApp({
         if (mode !== 'read') {
           return sendError(res, 'mode_mismatch', { message: 'web is only valid with mode "read"', field: 'web' });
         }
-        for (const field of ['memory', 'edit_automation', 'image_entity']) {
+        for (const field of ['memory', 'edit_automation', 'image_entity', 'cameras']) {
           if (body[field] !== undefined) {
             return sendError(res, 'mode_mismatch', { message: `${field} is not valid with web`, field });
           }
@@ -1258,12 +1217,13 @@ function createPromptApp({
       let imagePath = null;
       try {
         // What this read may do: live context (the same list the run itself
-        // allowlists, so the two cannot disagree), and the only camera it may
-        // read is the entity this request named, if any. A web-granted read may
+        // allowlists, so the two cannot disagree), and the only cameras it may
+        // read are the one this request named or the ones it listed, if any. A web-granted read may
         // do nothing in Home Assistant, so no bearer is minted for it at all.
         runHandle = grant ? null : await beginRun(runId, {
           basenames: READ_HA_BASENAMES,
           cameras: imageEntity ? [imageEntity] : [],
+          ...(cameras ? { lookAt: cameras } : {}),
         });
         // Fetch the requested camera snapshot (if any) before running Claude; a
         // failed fetch simply yields no image and the model answers without vision.
@@ -1369,6 +1329,8 @@ function createPromptApp({
             editAutomation: body.edit_automation,
             // Remembered facts → rendered as data; the answer may suggest a change.
             memory,
+            // Cameras the model may look at, through the relay's own tool.
+            cameras,
             // Live `ha` tool names, so a run allowlists what HA actually publishes.
             haTools: haToolCatalog,
             // The web this read was granted; the run is then house-blind.
@@ -1377,8 +1339,8 @@ function createPromptApp({
             // the one-request budget, so TOTAL wall-clock across attempts never
             // exceeds TIMEOUT_MS (the client can pair its timeout to that one bound).
             timeoutMs: attempts === 1 ? undefined : Math.max(0, TIMEOUT_MS - (Date.now() - started)),
-            // A warm session serves a plain read only: never a camera question (its
-            // snapshot is a per-run file), a web-granted read, an automation edit,
+            // A warm session serves a plain read only: never one with a snapshot
+            // of its own (a per-run file), a web-granted read, an automation edit,
             // or a retry.
             warm: warmRead
               ? { pool: sessionPool, caller, runToken: runHandle ? runHandle.token : '' } : null,
@@ -1429,7 +1391,7 @@ function createPromptApp({
       // The prompt is audited by its length and hash, never its text.
       const detail = `len=${Buffer.byteLength(prompt, 'utf8')} sha=${sha12(prompt)}`;
       const base = `run=${runId} caller=${caller}${conversationId ? ` conv=${conversationId}` : ''}`
-        + `${imageEntity ? ` img=${imageEntity}${imagePath ? '' : '(fetch-failed)'}` : ''}`
+        + `${imageEntity ? ` img=${imageEntity}${imagePath ? '' : '(fetch-failed)'}` : ''}${cameras ? ` cameras=${cameras.length}` : ''}`
         + ` lang=${language} langdir=${safeLangTag(body.language) || '-'}`
         + ` surface=${body.surface || '-'} model=${sanitizeId(resolvedModel, 64) || 'default'}`
         + `${body.edit_automation !== undefined ? ' edit=1' : ''}${memory ? ` memory=${memory.length}` : ''}`

@@ -6,6 +6,16 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `cameras` on a `read` of `POST /api/prompt`: the cameras the model may look at,
+  each with its name and area. The run gets a tool, `look_at_camera`, and the
+  model decides in any language whether the question needs a picture; until now
+  the caller had to decide that before the run and name one camera. The relay
+  refuses a camera that was not listed, gives a run at most three pictures and
+  records each one. `request_fields` of `GET /api/status` lists the field.
+  `image_entity` works as before.
+
 ## [0.17.3] - 2026-12-17
 
 ### Changed
