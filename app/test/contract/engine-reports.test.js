@@ -148,6 +148,88 @@ test('anything that is not a contract entry makes the report unavailable', async
   }
 });
 
+// --- why the limits are unavailable ---------------------------------------------
+
+// Runs `fn` against a fresh app and returns the account-limits lines it logged.
+async function limitsLog(t, fn) {
+  const lines = [];
+  t.mock.method(console, 'error', (...args) => lines.push(args.join(' ')));
+  const app = await freshApp();
+  try {
+    await fn(async (limits) => {
+      state.limits = limits;
+      return (await get('/api/account_limits', app.url)).status;
+    });
+  } finally {
+    app.close();
+  }
+  return lines.filter((line) => line.includes('account limits'));
+}
+
+const failing = (message, key = 'k') => ({ mode: 'subscription', key, entries: () => { throw new Error(message); } });
+const unavailable = (reason) => `[prompt] account limits unavailable: ${reason}`;
+
+test('every way to an unavailable report says why in the log', async (t) => {
+  const cases = [
+    [null, 'no limits source'],
+    [{ throws: true }, 'the limits source failed: neutral limits source failed'],
+    [{ mode: 'Sub scription', key: 'm', entries: [ENTRY] }, 'the limits source gave an unknown mode'],
+    [failing('HTTP 401'), 'read failed: HTTP 401'],
+    [{ mode: 'subscription', key: 'n', entries: null }, 'read gave no list'],
+  ];
+  for (const [limits, reason] of cases) {
+    const lines = await limitsLog(t, async (ask) => assert.equal(await ask(limits), 503));
+    assert.deepEqual(lines, [unavailable(reason)]);
+  }
+});
+
+test('a refused entry is logged by the rule it broke and its kind, never by its values', async (t) => {
+  const secret = 'value-that-stays-out';
+  const good = { ...ENTRY, severity: secret, resets_at: secret, model: secret };
+  const cases = [
+    [secret, 'an entry is not an object'],
+    [{ ...good, kind: 7 }, 'an entry broke the kind rule'],
+    [{ ...good, kind: `Not ${secret}` }, 'an entry broke the percent rule', { percent: 101 }],
+    [{ ...good, percent: 4242 }, 'entry five_hour broke the percent rule'],
+    [{ ...good, severity: 4242 }, 'entry five_hour broke the severity rule'],
+    [{ ...good, resets_at: 4242 }, 'entry five_hour broke the resets_at rule'],
+    [{ ...good, model: { secret } }, 'entry five_hour broke the model rule'],
+  ];
+  for (const [entry, reason, extra] of cases) {
+    const bad = extra ? { ...entry, ...extra } : entry;
+    const lines = await limitsLog(t, async (ask) => {
+      assert.equal(await ask({ mode: 'subscription', key: 'k', entries: [ENTRY, bad] }), 503);
+    });
+    assert.deepEqual(lines, [unavailable(reason)]);
+  }
+});
+
+test('a repeated reason is logged once, until it changes or a read succeeds', async (t) => {
+  const lines = await limitsLog(t, async (ask) => {
+    await ask(failing('HTTP 500'));
+    await ask(failing('HTTP 500'));
+    await ask(failing('HTTP 429'));
+    await ask(failing('HTTP 500'));
+    assert.equal(await ask({ mode: 'subscription', key: 'fine', entries: [ENTRY] }), 200);
+    await ask(failing('HTTP 500'));
+  });
+  assert.deepEqual(lines, ['500', '429', '500', '500'].map((code) => unavailable(`read failed: HTTP ${code}`)));
+});
+
+test('what an error carries is not copied into the log', async (t) => {
+  const key = 'credential-0123456789';
+  const parse = () => JSON.parse('<html>body-that-stays-out</html>');
+  const cases = [
+    [{ mode: 'subscription', key, entries: parse }, 'read failed: the answer is not valid JSON'],
+    [failing(`refused ${key}\nforged line`, key), 'read failed: refused *** forged line'],
+    [failing('x'.repeat(500)), `read failed: ${'x'.repeat(200)}`],
+  ];
+  for (const [limits, reason] of cases) {
+    const lines = await limitsLog(t, async (ask) => { await ask(limits); });
+    assert.deepEqual(lines, [unavailable(reason)]);
+  }
+});
+
 // --- cost -----------------------------------------------------------------------
 
 test('an engine that does not report cost publishes no budget and audits the cost as unknown', async () => {

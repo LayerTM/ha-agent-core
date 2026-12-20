@@ -770,14 +770,47 @@ function createPromptApp({
 
   const LIMIT_MODE_RE = /^[a-z][a-z0-9_]{0,31}$/;
 
-  // One entry of the contract, or null when it is not one.
-  function limitEntry(item) {
-    if (!item || typeof item !== 'object') return null;
-    const { kind, percent, severity, resets_at: resetsAt, model: modelName } = item;
-    if (typeof kind !== 'string' || !kind || !Number.isInteger(percent) || percent < 0 || percent > 100) return null;
+  // The one place that says why the report is unavailable. The endpoint is
+  // polled, so a reason is logged once, until it changes or a report succeeds.
+  // A reason names what failed, never what an answer or an entry held.
+  let limitsReason = '';
+  function limitsUnavailable(reason) {
+    if (reason !== limitsReason) console.error(`[prompt] account limits unavailable: ${reason}`);
+    limitsReason = reason;
+    return null;
+  }
+  // The reason an adapter's error gives: one short line without the credential.
+  // A parser's message quotes the text it could not parse, so it is replaced.
+  function errorReason(err, key) {
+    if (err instanceof SyntaxError) return 'the answer is not valid JSON';
+    let message = String((err && err.message) || 'no message');
+    if (typeof key === 'string' && key.length >= 8) message = message.split(key).join('***');
+    return String(redact(message)).replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').slice(0, 200);
+  }
+  function limitsReport(value) {
+    limitsReason = '';
+    return value;
+  }
+
+  // The name of the contract rule an entry breaks, or '' when it keeps them all.
+  function brokenLimitRule(item) {
     const optional = (v) => v === null || typeof v === 'string';
-    if (!optional(severity) || !optional(resetsAt) || !optional(modelName)) return null;
-    return { kind, percent, severity, resets_at: resetsAt, model: modelName };
+    if (typeof item.kind !== 'string' || !item.kind) return 'kind';
+    if (!Number.isInteger(item.percent) || item.percent < 0 || item.percent > 100) return 'percent';
+    return ['severity', 'resets_at', 'model'].find((name) => !optional(item[name])) || '';
+  }
+
+  // One entry of the contract, or the refusal that says why it is not one. The
+  // kind is named only when it has the shape of an identifier.
+  function limitEntry(item) {
+    if (!item || typeof item !== 'object') return { refused: 'an entry is not an object' };
+    const rule = brokenLimitRule(item);
+    if (rule) {
+      const named = rule !== 'kind' && LIMIT_MODE_RE.test(item.kind);
+      return { refused: `${named ? `entry ${item.kind}` : 'an entry'} broke the ${rule} rule` };
+    }
+    const { kind, percent, severity, resets_at: resetsAt, model: modelName } = item;
+    return { entry: { kind, percent, severity, resets_at: resetsAt, model: modelName } };
   }
 
   // Resolves to the report, or null when there is nothing honest to say.
@@ -785,32 +818,36 @@ function createPromptApp({
     let source;
     try {
       source = adapter().prompt.limitsSource({ apiKey, oauthToken, homeDir });
-    } catch {
-      return Promise.resolve(null);
+    } catch (err) {
+      return Promise.resolve(limitsUnavailable(`the limits source failed: ${errorReason(err)}`));
     }
-    if (!source || typeof source.mode !== 'string' || !LIMIT_MODE_RE.test(source.mode)) return Promise.resolve(null);
+    if (!source) return Promise.resolve(limitsUnavailable('no limits source'));
+    if (typeof source.mode !== 'string' || !LIMIT_MODE_RE.test(source.mode)) {
+      return Promise.resolve(limitsUnavailable('the limits source gave an unknown mode'));
+    }
     if (typeof source.read !== 'function') {
-      return Promise.resolve({ mode: source.mode, fetched_at: new Date().toISOString(), limits: [] });
+      return Promise.resolve(limitsReport({ mode: source.mode, fetched_at: new Date().toISOString(), limits: [] }));
     }
     // A short hash of the credential, never the credential itself — it only has
     // to tell one from another.
     const credentialKey = crypto.createHash('sha256').update(`${source.mode}\0${String(source.key)}`).digest('hex').slice(0, 12);
     if (limitsCache.value && limitsCache.key === credentialKey
         && Date.now() - limitsCache.stamp < LIMITS_TTL_MS) {
-      return Promise.resolve(limitsCache.value);
+      return Promise.resolve(limitsReport(limitsCache.value));
     }
     if (limitsInFlight && limitsInFlight.key === credentialKey) return limitsInFlight.promise;
     const promise = (async () => {
       try {
         const entries = await source.read(limitsFetch);
-        if (!Array.isArray(entries)) return null;
-        const limits = entries.map(limitEntry);
-        if (limits.some((entry) => entry === null)) return null;
-        const value = { mode: source.mode, fetched_at: new Date().toISOString(), limits };
+        if (!Array.isArray(entries)) return limitsUnavailable('read gave no list');
+        const checked = entries.map(limitEntry);
+        const bad = checked.find((c) => c.refused);
+        if (bad) return limitsUnavailable(bad.refused);
+        const value = { mode: source.mode, fetched_at: new Date().toISOString(), limits: checked.map((c) => c.entry) };
         limitsCache = { value, stamp: Date.now(), key: credentialKey };
-        return value;
-      } catch {
-        return null;
+        return limitsReport(value);
+      } catch (err) {
+        return limitsUnavailable(`read failed: ${errorReason(err, source.key)}`);
       } finally {
         if (limitsInFlight && limitsInFlight.key === credentialKey) limitsInFlight = null;
       }

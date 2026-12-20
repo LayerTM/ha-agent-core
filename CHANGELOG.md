@@ -18,6 +18,10 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- When `GET /api/account_limits` has nothing to report, the add-on log now says
+  why: there is no limits source, reading failed, or an entry broke a rule of
+  the contract. Each reason is logged once until it changes, without the values
+  of an answer or a credential.
 - A camera that answers with an animated picture no longer leaves its frames in
   the prompt server's work directory, and the read gets the first frame,
   downscaled like any other picture.
