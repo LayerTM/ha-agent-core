@@ -580,6 +580,13 @@ function resolveHaTools(basename, catalog) {
 // context, and nothing else. A confirmed write runs no agent (execute.js).
 const READ_HA_BASENAMES = Object.freeze([LIVE_CONTEXT_BASENAME]);
 
+// Whether a tool an agent used is Home Assistant's own, so that how it ended says
+// something about Home Assistant. The relay answers look_at_camera itself.
+function isHaTool(name) {
+  const basename = haToolBasename(name);
+  return basename !== null && basename !== LOOK_AT_CAMERA;
+}
+
 // What a read with cameras is told beside READ_SYSTEM_PROMPT, which otherwise
 // limits it to the live context. The cameras are in the tool's own description.
 const LOOK_DIRECTIVE = ` This read also has the read-only tool ${LOOK_AT_CAMERA}, and you are allowed to use it.`
@@ -1011,7 +1018,7 @@ function run({
         case 'tool-use':
           if (typeof ev.name !== 'string') break;
           toolsUsed.push(ev.name);
-          if (haToolBasename(ev.name) !== null && ev.id) haToolUseIds.add(ev.id);
+          if (isHaTool(ev.name) && ev.id) haToolUseIds.add(ev.id);
           break;
         case 'tool-result':
           // Whether an ha tool actually succeeded is the ground truth for reachability.
@@ -1246,7 +1253,7 @@ function run({
         // live: GetLiveContext returned real state, yet mcp=FAILED was logged). So
         // only call MCP failed if init showed it disconnected AND no `ha` tool was
         // actually used this run — a used ha tool proves it was reachable.
-        mcpFailed: mcpFailed && !toolsUsed.some((t) => haToolBasename(t) !== null),
+        mcpFailed: mcpFailed && !toolsUsed.some(isHaTool),
         // Reachability for `/api/status.ha_mcp_connected`: proven-up > proven-down
         // > null (no evidence — a read that never used MCP must NOT flip the
         // health signal, which caused a false "MCP unreachable" repair).

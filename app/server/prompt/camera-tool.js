@@ -11,9 +11,10 @@ const LOOK_AT_CAMERA = 'look_at_camera';
 const MAX_LOOKS = 3;
 const MAX_CAMERAS = 32;
 const MAX_LABEL_CHARS = 80;
-// A picture travels as base64, a third larger, and engines refuse one over 5 MB.
-// A downscaled snapshot is far below this; only one that could not be is not.
-const MAX_PICTURE_BYTES = 3.5 * 1024 * 1024;
+// A picture travels as base64, a third larger, and an engine may print every tool
+// result it got: the pictures of one run together stay within half of what a run may
+// print (STREAM_CAP_BYTES in run.js). A downscaled camera frame is far below this.
+const MAX_PICTURE_BYTES = 1024 * 1024;
 
 // Only a well-formed `camera.<object_id>` may be read; which cameras a caller may
 // name is the caller's to decide (those exposed to the assistant).
@@ -74,44 +75,38 @@ function toolFor(cameras) {
 }
 
 /**
- * Home Assistant's answer with `tool` added to the tool lists asked for by `ids`,
- * in place of a tool of the home with the same name. Anything else is unchanged.
+ * Home Assistant's answer with `tool` added to the first page of each tool list in
+ * `lists`, and a tool of the home with the same name taken out of every page.
+ * Anything else is unchanged.
  * @param {string} text  a JSON-RPC message or batch
- * @param {unknown[]} ids
+ * @param {{id: unknown, first: boolean}[]} lists  the requests for a page of tools
  * @param {{name: string}} tool
  */
-function addTool(text, ids, tool) {
+function addTool(text, lists, tool) {
   let parsed;
   try { parsed = JSON.parse(text); } catch { return text; }
-  let added = false;
+  let changed = false;
   for (const m of Array.isArray(parsed) ? parsed : [parsed]) {
-    if (m && ids.includes(m.id) && m.result && Array.isArray(m.result.tools)) {
-      m.result.tools = [...m.result.tools.filter((t) => !t || t.name !== tool.name), tool];
-      added = true;
+    const page = m && lists.find((l) => l.id === m.id);
+    if (page && m.result && Array.isArray(m.result.tools)) {
+      m.result.tools = m.result.tools.filter((t) => !t || t.name !== tool.name);
+      if (page.first) m.result.tools.push(tool);
+      changed = true;
     }
   }
-  return added ? JSON.stringify(parsed) : text;
-}
-
-// What a picture is, by its own first bytes: a camera's declared type can be
-// wrong, and an engine ends the whole run over a picture it cannot read.
-function imageType(bytes) {
-  const ascii = (from, to) => bytes.toString('latin1', from, to);
-  if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
-  if (ascii(0, 8) === '\x89PNG\r\n\x1a\n') return 'image/png';
-  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp';
-  if (ascii(0, 4) === 'GIF8') return 'image/gif';
-  return null;
+  return changed ? JSON.stringify(parsed) : text;
 }
 
 const textAnswer = (text) => ({ content: [{ type: 'text', text }] });
 
 // The answer that carries the picture itself, or null when there is none to carry.
-function pictureAnswer(bytes) {
-  const mimeType = bytes && bytes.length <= MAX_PICTURE_BYTES ? imageType(bytes) : null;
-  return mimeType === null ? null : { content: [{ type: 'image', data: bytes.toString('base64'), mimeType }] };
+// `jpeg` is what readSnapshot (snapshot.js) wrote, never a camera's own bytes: an
+// engine can end the whole run over a picture it cannot read.
+function pictureAnswer(jpeg) {
+  if (!jpeg || jpeg.length > MAX_PICTURE_BYTES) return null;
+  return { content: [{ type: 'image', data: jpeg.toString('base64'), mimeType: 'image/jpeg' }] };
 }
 
 module.exports = {
-  LOOK_AT_CAMERA, MAX_LOOKS, CAMERA_ENTITY_RE, validateCameras, toolFor, addTool, imageType, pictureAnswer, textAnswer,
+  LOOK_AT_CAMERA, MAX_LOOKS, MAX_PICTURE_BYTES, CAMERA_ENTITY_RE, validateCameras, toolFor, addTool, pictureAnswer, textAnswer,
 };

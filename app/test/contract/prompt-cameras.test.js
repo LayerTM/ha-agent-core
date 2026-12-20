@@ -20,6 +20,7 @@ process.env.CLAUDE_PROMPT_TIMEOUT_MS = '10000';
 
 const { useAdapter } = require('../../server/adapter-contract');
 const { createNeutralAdapter, errorOutcome, okOutcome } = require('../fixtures/neutral-adapter');
+const { installMagick, scaled } = require('../fixtures/magick');
 const { TEST_HOST, captureLog, assertListensOnTestHost } = require('../fixtures/bound-port');
 
 const { adapter, state, run: scriptedRun, branding } = createNeutralAdapter();
@@ -31,6 +32,7 @@ const core = require('../../server/prompt/run');
 
 const TOKEN = 'cameras-token-0123456789abcdef';
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'core-cameras-'));
+installMagick(path.join(TMP, 'bin'));
 const DOOR = { entity_id: 'camera.door', name: 'Front door', area: 'Porch' };
 const PRINTER = { entity_id: 'camera.printer', name: '3D-Drucker' };
 const begun = [];
@@ -71,11 +73,11 @@ beforeEach(() => {
 });
 
 let seq = 0;
-function post(body, port = server.address().port, token = TOKEN) {
+function post(body, port = server.address().port, token = TOKEN, caller = undefined) {
   seq += 1;
   return fetch(`http://${TEST_HOST}:${port}/api/prompt`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}`, 'x-claude-caller': `cameras-${seq}` },
+    headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}`, 'x-claude-caller': caller || `cameras-${seq}` },
     body: JSON.stringify(body),
   });
 }
@@ -97,6 +99,7 @@ test('cameras that are not a list the contract allows are refused before anythin
   }
   const refused = [
     [{ prompt: 'x', cameras: [DOOR], image_entity: 'camera.door' }, 'invalid_field'],
+    [{ prompt: 'x', cameras: [DOOR], edit_automation: { id: '1' } }, 'invalid_field'],
     [{ mode: 'write', intents: [{ intent: 'HassTurnOn', targets: ['light.a'], data: {} }], cameras: [DOOR] }, 'mode_mismatch'],
     [{ prompt: 'x', web: true, cameras: [DOOR] }, 'mode_mismatch'],
   ];
@@ -173,32 +176,69 @@ test('the tool is not learned as one of Home Assistant\'s, so the next read is l
   assert.deepEqual(outcome.haTools, ['ha.GetLiveContext', 'ha.HassTurnOn']);
 });
 
+test('a look is no evidence about Home Assistant\'s MCP server, whichever way it went', async () => {
+  const uses = (...calls) => [
+    { emit: { type: 'init', mcpConnected: false, tools: [] } },
+    ...calls.flatMap(([name, isError], i) => [
+      { emit: { type: 'tool-use', id: `t${i}`, name } }, { emit: { type: 'tool-result', id: `t${i}`, isError } },
+    ]),
+    { emit: { type: 'result', structured: { text: 'ok', proposal: null, automation: null } } },
+  ];
+  const connected = async (...calls) => {
+    state.tapes.push(uses(...calls));
+    const outcome = await core.run({
+      bin: process.execPath, prompt: 'x', cwd: TMP, mcpConfigPath: path.join(TMP, 'mcp.json'), cameras: [DOOR],
+    });
+    assert.equal(outcome.status, 'ok');
+    return [outcome.mcpConnected, outcome.mcpFailed];
+  };
+  const none = await connected();
+  assert.deepEqual(await connected(['ha.look_at_camera', false]), none);
+  assert.deepEqual(await connected(['ha.look_at_camera', true]), none);
+  assert.equal((await connected(['ha.GetLiveContext', true], ['ha.look_at_camera', false]))[0], false);
+  assert.equal((await connected(['ha.GetLiveContext', false]))[0], true);
+});
+
 // --- the started server ---------------------------------------------------------
 
 // An agent that speaks MCP as an engine does: it lists the tools, looks at each
 // camera it was asked about, and answers with what it was shown.
 const AGENT = `
   const conf = JSON.parse(require('node:fs').readFileSync(process.argv[1], 'utf8'));
-  let question = '';
-  process.stdin.on('data', (d) => { question += d; }).on('end', async () => {
-    let id = 0;
-    const rpc = async (method, params) => {
-      id += 1;
-      const res = await fetch(conf.url, {
-        method: 'POST',
-        headers: { authorization: 'Bearer ' + conf.bearer, 'content-type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
-      });
-      return JSON.parse(await res.text());
-    };
-    const listed = (await rpc('tools/list', {})).result.tools.map((t) => t.name);
+  const warm = process.argv[2] === 'session';
+  let id = 0;
+  const rpc = async (method, params) => {
+    id += 1;
+    const res = await fetch(conf.url, {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + conf.bearer, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+    });
+    return JSON.parse(await res.text());
+  };
+  const listTools = async () => (await rpc('tools/list', {})).result.tools.map((t) => t.name);
+  // A session learns its tools once, when it starts and serves no run yet.
+  const atStart = warm ? listTools() : null;
+  const answer = async (question) => {
+    const listed = await (atStart || listTools());
     const seen = [];
     for (const entity of question.match(/camera\\.[a-z]+/g) || []) {
       const { result, error } = await rpc('tools/call', { name: 'look_at_camera', arguments: { entity_id: entity } });
       seen.push(error ? 'error' : result.content[0].type + ':' + (result.content[0].data || ''));
     }
-    console.log(JSON.stringify({ type: 'result', structured: { text: JSON.stringify({ listed, seen }), proposal: null, automation: null } }));
-  });
+    console.log(JSON.stringify({ type: 'result', structured: { text: JSON.stringify({ listed, seen, warm }), proposal: null, automation: null } }));
+  };
+  // As a session: one line a turn, and a reset before each (neutral-adapter.js).
+  let held = '';
+  process.stdin.on('data', (d) => {
+    held += d;
+    for (let nl = held.indexOf('\\n'); warm && nl !== -1; nl = held.indexOf('\\n')) {
+      const turn = JSON.parse(held.slice(0, nl));
+      held = held.slice(nl + 1);
+      if (turn.type === 'user') answer(turn.text);
+      else atStart.then(() => console.log(JSON.stringify({ type: 'reset' }) + '\\n' + JSON.stringify({ type: 'result', numTurns: 0, structured: null })));
+    }
+  }).on('end', () => { if (!warm) answer(held); });
 `;
 
 test('through the started server an agent sees the camera that was sent, and not another', async () => {
@@ -223,7 +263,7 @@ test('through the started server an agent sees the camera that was sent, and not
     });
   });
   await new Promise((r) => { home.listen(0, TEST_HOST, () => r()); });
-  fs.writeFileSync(options, JSON.stringify({ prompt_api: true, api_token: TOKEN, ha_token: 'cameras-ha-token-0123456789' }));
+  fs.writeFileSync(options, JSON.stringify({ prompt_api: true, api_token: TOKEN, ha_token: 'cameras-ha-token-0123456789', prompt_keep_warm: true }));
   Object.assign(process.env, {
     CLAUDE_PROMPT_PORT: '0',
     CLAUDE_PROMPT_HOST: TEST_HOST,
@@ -244,27 +284,36 @@ test('through the started server an agent sees the camera that was sent, and not
     fs.writeFileSync(file, JSON.stringify({ url, bearer }));
     return file;
   };
-  adapter.runner.launch = (spec) => ({ args: ['-e', AGENT, spec.mcpConfigPath], env: {} });
+  adapter.runner.launch = (spec) => ({ args: ['-e', AGENT, spec.mcpConfigPath, ...(spec.session ? ['session'] : [])], env: {} });
   require('../../server/prompt/core-target').resolveCoreTarget = async () => (
     { origin: `http://${TEST_HOST}:${home.address().port}`, ssl: false, port: home.address().port, source: 'test' });
 
   const { result: shutdown, logged } = await captureLog(() => require('../../server/prompt').start());
   try {
     const port = assertListensOnTestHost(assert, logged.join('\n'), 'prompt server');
-    const ask = async (body) => {
-      const res = await post(body, port);
+    const ask = async (body, caller) => {
+      const res = await post(body, port, TOKEN, caller);
       const answer = await res.json();
       assert.equal(res.status, 200, JSON.stringify(answer));
       return JSON.parse(answer.text);
     };
     const seeing = await ask({ prompt: 'camera.door camera.garden', cameras: [DOOR] });
     assert.deepEqual(seeing.listed, ['GetLiveContext', 'look_at_camera']);
-    assert.deepEqual(seeing.seen, [`image:${picture.toString('base64')}`, 'text:']);
+    assert.deepEqual(seeing.seen, [`image:${scaled(picture).toString('base64')}`, 'text:']);
     assert.deepEqual(shots, ['camera.door']);
 
     const blind = await ask({ prompt: 'camera.door' });
-    assert.deepEqual(blind, { listed: ['GetLiveContext'], seen: ['error'] });
+    assert.deepEqual(blind, { listed: ['GetLiveContext'], seen: ['error'], warm: false });
     assert.deepEqual(shots, ['camera.door']);
+    // The session one read leaves behind serves a later one, with the same tool.
+    let warm;
+    for (let i = 0; i < 100 && !(warm && warm.warm); i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      warm = await ask({ prompt: 'camera.door', cameras: [DOOR] }, 'cameras-warm');
+      // eslint-disable-next-line no-await-in-loop
+      if (!warm.warm) await new Promise((r) => { setTimeout(r, 50); });
+    }
+    assert.deepEqual(warm, { listed: ['GetLiveContext', 'look_at_camera'], seen: [`image:${scaled(picture).toString('base64')}`], warm: true });
     assert.deepEqual(fs.readdirSync(path.join(data, 'claude-prompt', 'work')), [], 'no picture is left behind');
   } finally {
     globalThis.fetch = realFetch;

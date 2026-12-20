@@ -311,8 +311,8 @@ keeps it within the tools the run's allowlist names.
   without an id or in a batch is refused like any tool a run may not call.
 - A camera snapshot is a Home Assistant action carrying no tool name, so the
   entity the request named is the whole permission: `GET
-  /api/camera_proxy/<other>` is refused with 404, and a run that named no camera
-  reads none.
+  /api/camera_proxy/<other>` is refused with 404, and a run whose request named no
+  camera with `image_entity` reads none there, also when it listed some.
 - An answer from Home Assistant that is not a success is logged too, and said to
   be **Home Assistant's**: a 401 or 403 names the add-on's Home Assistant token as
   the thing to fix, any other status is named by its number. It reads differently
@@ -379,8 +379,10 @@ says `dry_run: true`, `(failed)` when Home Assistant answered that call with an
 error — which says the answer was an error, not that nothing happened, since an
 error can follow a partial effect — `(no answer)` when Home Assistant never
 answered it (the run ended with the call still in the air, or a camera read got
-no answer at all), and `(no answer possible)` for a call sent without a JSON-RPC
-id, which asks Home Assistant to act but leaves nothing that could ever answer.
+no answer at all), `(no picture)` when a camera answered `look_at_camera` with
+something that could not be shown to the model, `(not delivered)` when the run
+that asked for the picture had ended, and `(no answer possible)` for a call sent
+without a JSON-RPC id, which asks Home Assistant to act but leaves nothing that could ever answer.
 Arguments are the model's text: they are stripped of control characters and cut,
 as the hook cuts them, so nothing in them can pass for a line of its own.
 
@@ -550,18 +552,21 @@ A `read` may carry `cameras`, the cameras the model may look at when the questio
 needs it: 1 to 32 objects `{ "entity_id": "camera.<id>", "name": "...", "area": "..." }`.
 `area` is optional; `name` and `area` are one line of 1-80 characters. Anything
 else is refused with `invalid_field`, as is `cameras` together with
-`image_entity`; a `write` or a [web read](#web-reads) carrying it is refused with
-`mode_mismatch`. The client lists only cameras the user exposed to the assistant.
+`image_entity` or `edit_automation`; a `write` or a [web read](#web-reads)
+carrying it is refused with `mode_mismatch`. The client lists only cameras the user exposed to the assistant.
 
 The run then has one more tool, `look_at_camera(entity_id)`, whose description
-lists those cameras. Its answer is the picture itself, downscaled to 1024 pixels
-on the long edge; no file path reaches the agent. The relay holds the limits, not
-the tool's text:
+lists those cameras. Its answer is the picture itself, a JPEG of at most 1024
+pixels on the long edge; no file path reaches the agent. What the camera sent is
+never handed on as it came: when it cannot be converted, or the result is over
+1 MiB, the answer says that no picture could be taken. The relay holds the
+limits, not the tool's text:
 - a camera the request did not list is refused, whatever the model asks for;
 - a run takes at most 3 pictures, failed ones included, across its attempts; a
   further call is answered with a sentence that says so;
 - the agent's bearer does not open `/api/camera_proxy` for a listed camera, so
-  every picture is taken by the tool and counted.
+  every picture is taken by the tool and counted;
+- a picture still being taken when its run ends is dropped, and no other run gets it.
 
 Each picture is recorded as a camera read (see **The record** below in
 [Home Assistant MCP access](#home-assistant-mcp-access)), and the read's audit line

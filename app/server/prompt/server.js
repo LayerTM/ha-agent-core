@@ -1056,6 +1056,9 @@ function createPromptApp({
         if (imageEntity) {
           return sendError(res, 'invalid_field', { message: 'cameras and image_entity cannot be sent together', field: 'cameras' });
         }
+        if (body.edit_automation !== undefined) {
+          return sendError(res, 'invalid_field', { message: 'cameras and edit_automation cannot be sent together', field: 'cameras' });
+        }
         const checked = validateCameras(body.cameras);
         if (!checked.ok) return sendError(res, 'invalid_field', { message: checked.error, field: 'cameras' });
         ({ cameras } = checked);

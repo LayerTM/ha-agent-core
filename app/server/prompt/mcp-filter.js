@@ -54,12 +54,13 @@ function errorFor(id, code, message) {
  * published catalog to be complete.
  *
  * `ownTool` is the name of the tool the relay answers itself for this run, or null.
- * A call of it comes back as `own`; `lists` are the ids of the tool lists it belongs in.
+ * A call of it comes back as `own`; `lists` are the
+ * pages of tools asked for, where it is shown (camera-tool.js, addTool).
  *
  * @param {string} text
  * @param {Set<string>|null} [basenames]
  * @param {string|null} [ownTool]
- * @returns {{ forward: true, batch: boolean, calls: {id: unknown, answerable: boolean, name: string, args: unknown}[], lists?: unknown[], own?: undefined }
+ * @returns {{ forward: true, batch: boolean, calls: {id: unknown, answerable: boolean, name: string, args: unknown}[], lists?: {id: unknown, first: boolean}[], own?: undefined }
  *   | { forward: false, status?: number, body?: string, type?: string, own?: {id: unknown, args: unknown} }}
  */
 function judgeClientBody(text, basenames = null, ownTool = null) {
@@ -117,10 +118,9 @@ function judgeClientBody(text, basenames = null, ownTool = null) {
         args: m.params?.arguments,
       }));
     if (ownTool === null) return { forward: true, batch, calls };
-    // The first page of each list asked for, where the relay adds its own tool.
     const lists = messages
-      .filter((m) => m.method === 'tools/list' && 'id' in m && m.id !== null && m.params?.cursor === undefined)
-      .map((m) => m.id);
+      .filter((m) => m.method === 'tools/list' && 'id' in m && m.id !== null)
+      .map((m) => ({ id: m.id, first: (m.params?.cursor ?? null) === null }));
     return { forward: true, batch, calls, lists };
   }
 

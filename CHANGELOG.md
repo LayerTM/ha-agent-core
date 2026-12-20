@@ -16,6 +16,12 @@ uses [Semantic Versioning](https://semver.org/).
   records each one. `request_fields` of `GET /api/status` lists the field.
   `image_entity` works as before.
 
+### Fixed
+
+- A camera that answers with an animated picture no longer leaves its frames in
+  the prompt server's work directory, and the read gets the first frame,
+  downscaled like any other picture.
+
 ## [0.17.3] - 2026-12-17
 
 ### Changed

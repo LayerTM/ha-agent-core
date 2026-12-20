@@ -247,7 +247,7 @@ async function start() {
     });
     relay = await startCoreRelay({
       trust, coreOrigin: coreTarget.origin, haToken, supervisorToken: process.env.SUPERVISOR_TOKEN || '', log, record: audit, authProbeEveryMs: MCP_AUTH_PROBE_MS,
-      takeSnapshot: (entity, door) => readSnapshot(entity, door, WORK_DIR),
+      takeSnapshot: (entity, door, signal) => readSnapshot(entity, door, WORK_DIR, signal),
     });
     log(`core relay on 127.0.0.1:${relay.port}`);
   }
