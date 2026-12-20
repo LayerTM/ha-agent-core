@@ -784,7 +784,9 @@ function createPromptApp({
   function errorReason(err, key) {
     if (err instanceof SyntaxError) return 'the answer is not valid JSON';
     let message = String((err && err.message) || 'no message');
-    if (typeof key === 'string' && key.length >= 8) message = message.split(key).join('***');
+    // fetch trims a header value before it quotes it; the trimmed key is part of both forms.
+    const secret = typeof key === 'string' ? key.trim() : '';
+    if (secret.length >= 8) message = message.split(secret).join('***');
     return String(redact(message)).replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').slice(0, 200);
   }
   function limitsReport(value) {

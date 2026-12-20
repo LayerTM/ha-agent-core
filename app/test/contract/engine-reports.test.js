@@ -230,6 +230,15 @@ test('what an error carries is not copied into the log', async (t) => {
   }
 });
 
+test('a key that fetch trims before quoting it is still masked', async (t) => {
+  const key = 'FAKE-tok\nen-123\n';
+  const entries = () => new Headers({ Authorization: `Bearer ${key}` });
+  const lines = await limitsLog(t, async (ask) => { await ask({ mode: 'subscription', key, entries }); });
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /read failed: .*\*\*\*/);
+  assert.doesNotMatch(lines[0], /FAKE|tok|en-123/);
+});
+
 // --- cost -----------------------------------------------------------------------
 
 test('an engine that does not report cost publishes no budget and audits the cost as unknown', async () => {
