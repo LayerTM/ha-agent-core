@@ -208,6 +208,7 @@ the answer is nullable there, and a `null` for it is treated as absent.
   - without a source there is nothing to report;
   - a source without `read` reports its `mode` with an empty list;
   - otherwise `read(fetch)` resolves to the limit entries `{ kind, percent, severity, resets_at, model }` (`percent` an integer from 0 to 100, the last three a string or `null`).
+  - a report that is unavailable is explained in the add-on log, once per reason. When `read` cannot get the limits it may throw an `Error` whose message is that reason (a status, or what was wrong with the shape of the answer, never its content); returning `null` stays valid.
 
   A report with any other entry is not published. Reports are cached for five minutes per `key`, the credential the report belongs to; only a hash of it is kept.
 - **Cost.** Without `descriptor.reportsCost`:
