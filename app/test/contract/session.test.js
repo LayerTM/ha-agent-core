@@ -48,9 +48,10 @@ beforeEach(() => {
   state.sessionLaunches.length = 0;
   let n = 0;
   hooks = {
-    opened: [], closed: [], binds: [], unbinds: [],
-    async open() {
+    opened: [], openings: [], closed: [], binds: [], unbinds: [],
+    async open(opening) {
       n += 1;
+      this.openings.push(opening);
       const handle = { token: `session-${n}`, mcpConfigPath: path.join(TMP, `session-${n}.json`), dir: null };
       this.opened.push(handle);
       return handle;
@@ -114,6 +115,20 @@ test('a read like the one before it is served warm, by one session, bound only f
   assert.deepEqual(hooks.binds.map(([, r]) => r), [`run-${runs - 2}`, `run-${runs - 1}`, `run-${runs}`]);
   assert.ok(hooks.unbinds.length >= 3, 'every turn was unbound at its end');
   assert.equal(state.sessionLaunches[0].mcpConfigPath, hooks.opened[0].mcpConfigPath, 'the session reads its own config');
+});
+
+test('a session is opened for the cameras of its reads, and serves no read with others', async () => {
+  const door = [{ entity_id: 'camera.door', name: 'Door' }];
+  const pool = newPool();
+  await read(pool, { cameras: door });
+  assert.equal(await ready(pool), true);
+  assert.deepEqual(hooks.openings, [{ cameras: door }]);
+  assert.equal((await read(pool, { cameras: door })).warm, true);
+  assert.equal(await ready(pool), true);
+  for (const cameras of [undefined, [{ entity_id: 'camera.yard', name: 'Yard' }], [{ ...door[0], name: 'Front door' }]]) {
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal((await read(pool, { cameras })).warm, undefined, JSON.stringify(cameras));
+  }
 });
 
 test('a warm session runs in the home the adapter declared for it', async () => {

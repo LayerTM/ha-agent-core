@@ -53,12 +53,17 @@ function errorFor(id, code, message) {
  * NOT gated — listing is not acting, and the run's own rename detector needs the
  * published catalog to be complete.
  *
+ * `ownTool` is the name of the tool the relay answers itself for this run, or null.
+ * A call of it comes back as `own`; `lists` are the
+ * pages of tools asked for, where it is shown (camera-tool.js, addTool).
+ *
  * @param {string} text
  * @param {Set<string>|null} [basenames]
- * @returns {{ forward: true, batch: boolean, calls: {id: unknown, answerable: boolean, name: string, args: unknown}[] }
- *   | { forward: false, status: number, body: string, type?: string }}
+ * @param {string|null} [ownTool]
+ * @returns {{ forward: true, batch: boolean, calls: {id: unknown, answerable: boolean, name: string, args: unknown}[], lists?: {id: unknown, first: boolean}[], own?: undefined }
+ *   | { forward: false, status?: number, body?: string, type?: string, own?: {id: unknown, args: unknown} }}
  */
-function judgeClientBody(text, basenames = null) {
+function judgeClientBody(text, basenames = null, ownTool = null) {
   let parsed;
   try {
     parsed = JSON.parse(text);
@@ -69,6 +74,14 @@ function judgeClientBody(text, basenames = null) {
   const messages = batch ? parsed : [parsed];
   if (messages.length === 0 || !messages.every(isMessage)) {
     return { forward: false, status: 400, body: JSON.stringify({ error: 'body is not JSON-RPC 2.0' }) };
+  }
+  // A call of the relay's own tool is answered by the relay, so it travels alone
+  // and with an id; anything else is refused below like any tool not allowed.
+  if (ownTool !== null && !batch) {
+    const [m] = messages;
+    if (m.method === 'tools/call' && m.params?.name === ownTool && 'id' in m && m.id !== null) {
+      return { forward: false, own: { id: m.id, args: m.params.arguments } };
+    }
   }
   // A message without a method is the agent's answer to a server request; the
   // server may make none, so there is nothing such a message could answer. A
@@ -104,7 +117,11 @@ function judgeClientBody(text, basenames = null) {
         name: typeof m.params?.name === 'string' ? m.params.name : '',
         args: m.params?.arguments,
       }));
-    return { forward: true, batch, calls };
+    if (ownTool === null) return { forward: true, batch, calls };
+    const lists = messages
+      .filter((m) => m.method === 'tools/list' && 'id' in m && m.id !== null)
+      .map((m) => ({ id: m.id, first: (m.params?.cursor ?? null) === null }));
+    return { forward: true, batch, calls, lists };
   }
 
   // Nothing of a body with a refused message is forwarded. Every request in it is
@@ -163,8 +180,10 @@ function filterServerJson(text, observe = null) {
  * on as soon as it is complete. Events without data (comments, retry, id) pass;
  * an event whose data is not an allowed JSON-RPC message is dropped.
  * @param {(chunk: string) => void} write
+ * @param {((message: unknown) => void)|null} [observe]
+ * @param {(data: string) => string} [rewrite]  what the agent gets in place of an event's data
  */
-function createSseFilter(write, observe = null) {
+function createSseFilter(write, observe = null, rewrite = (data) => data) {
   let pending = '';
   let pendingBytes = 0;
   const flushEvent = (event) => {
@@ -172,7 +191,14 @@ function createSseFilter(write, observe = null) {
       .filter((line) => line.startsWith('data:'))
       .map((line) => line.slice(5).replace(/^ /, ''))
       .join('\n');
-    if (data === '' || filterServerJson(data, observe) === data) write(`${event}\n\n`);
+    if (data !== '' && filterServerJson(data, observe) !== data) return;
+    const given = rewrite(data);
+    if (given === data) {
+      write(`${event}\n\n`);
+      return;
+    }
+    const rest = event.split('\n').filter((line) => !line.startsWith('data:'));
+    write(`${[...rest, `data: ${given}`].join('\n')}\n\n`);
   };
   return {
     push(chunk) {

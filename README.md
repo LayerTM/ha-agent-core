@@ -275,7 +275,7 @@ loopback relay (`app/server/prompt/core-relay.js`):
   and revoked when it ends, so every request names the run that made it;
 - **that token is what the run may do.** It is minted carrying the Home Assistant
   tool basenames a read may call — live context — and the camera entity the
-  request named, if any.
+  request named, or the [cameras it listed](#cameras), if any.
   A token given nothing may call no tool and read no camera: an unset allowlist
   refuses, rather than standing for "no gate". It is not narrowed further than
   that: `tools/list`, `initialize` and `ping` still reach Home Assistant on such a
@@ -305,10 +305,14 @@ keeps it within the tools the run's allowlist names.
 - `tools/list` is deliberately NOT narrowed. Listing is not acting, and a run's
   rename detector reads the published catalogue to notice a wanted tool published
   under a name its allowlist misses.
+- `look_at_camera` is the relay's own tool, for a run whose request listed
+  [cameras](#cameras). The relay adds it to Home Assistant's `tools/list`, in place
+  of a tool of the home with that name, and answers its calls itself. A call sent
+  without an id or in a batch is refused like any tool a run may not call.
 - A camera snapshot is a Home Assistant action carrying no tool name, so the
   entity the request named is the whole permission: `GET
-  /api/camera_proxy/<other>` is refused with 404, and a run that named no camera
-  reads none.
+  /api/camera_proxy/<other>` is refused with 404, and a run whose request named no
+  camera with `image_entity` reads none there, also when it listed some.
 - An answer from Home Assistant that is not a success is logged too, and said to
   be **Home Assistant's**: a 401 or 403 names the add-on's Home Assistant token as
   the thing to fix, any other status is named by its number. It reads differently
@@ -375,8 +379,10 @@ says `dry_run: true`, `(failed)` when Home Assistant answered that call with an
 error — which says the answer was an error, not that nothing happened, since an
 error can follow a partial effect — `(no answer)` when Home Assistant never
 answered it (the run ended with the call still in the air, or a camera read got
-no answer at all), and `(no answer possible)` for a call sent without a JSON-RPC
-id, which asks Home Assistant to act but leaves nothing that could ever answer.
+no answer at all), `(no picture)` when a camera answered `look_at_camera` with
+something that could not be shown to the model, `(not delivered)` when the run
+that asked for the picture had ended, and `(no answer possible)` for a call sent
+without a JSON-RPC id, which asks Home Assistant to act but leaves nothing that could ever answer.
 Arguments are the model's text: they are stripped of control characters and cut,
 as the hook cuts them, so nothing in them can pass for a line of its own.
 
@@ -540,6 +546,37 @@ the client to confirm with the user; it is absent on every other turn and on a
 request without `memory`. A client that keeps facts sends `memory` (an empty
 list when it has none yet) so that the first fact can be suggested.
 
+### Cameras
+
+A `read` may carry `cameras`, the cameras the model may look at when the question
+needs it: 1 to 32 objects `{ "entity_id": "camera.<id>", "name": "...", "area": "..." }`.
+`area` is optional; `name` and `area` are one line of 1-80 characters. Anything
+else is refused with `invalid_field`, as is `cameras` together with
+`image_entity` or `edit_automation`; a `write` or a [web read](#web-reads)
+carrying it is refused with `mode_mismatch`. The client lists only cameras the user exposed to the assistant.
+
+The run then has one more tool, `look_at_camera(entity_id)`, whose description
+lists those cameras. Its answer is the picture itself, a JPEG of at most 1024
+pixels on the long edge; no file path reaches the agent. What the camera sent is
+never handed on as it came: when it cannot be converted, or the result is over
+1 MiB, the answer says that no picture could be taken. The relay holds the
+limits, not the tool's text:
+- a camera the request did not list is refused, whatever the model asks for;
+- a run takes at most 3 pictures, failed ones included, across its attempts; a
+  further call is answered with a sentence that says so;
+- the agent's bearer does not open `/api/camera_proxy` for a listed camera, so
+  every picture is taken by the tool and counted;
+- a picture still being taken when its run ends is dropped, and no other run gets it.
+
+Each picture is recorded as a camera read (see **The record** below in
+[Home Assistant MCP access](#home-assistant-mcp-access)), and the read's audit line
+carries `cameras=<how many were listed>`. The tool is listed with Home Assistant's
+own, so a run whose Model Context Protocol Server does not answer has neither.
+
+`image_entity` names one camera instead: its picture is taken before the run, and
+the model set for camera questions answers. With `cameras` the model that answers
+is already running when it decides to look, so it is the chat (or voice) model.
+
 ### Web reads
 
 A `read` may carry `web: true`: the run may use the web, and in exchange it
@@ -550,8 +587,8 @@ the run reports it did:
   `automation` or a `memory_change`, whatever the model returned;
 - the run has no Home Assistant tool and no relay token, and is given no
   conversation history, no facts and no camera; a web read carrying `memory`,
-  `edit_automation` or `image_entity` is refused with `mode_mismatch`, as is a
-  `write` carrying `web`;
+  `edit_automation`, `image_entity` or `cameras` is refused with `mode_mismatch`,
+  as is a `write` carrying `web`;
 - the turn is not added to the conversation's history, so a later turn of the
   same conversation never reads what the web said.
 
@@ -668,7 +705,7 @@ agent to start and connect to Home Assistant. Each warm session costs the memory
 one agent process for as long as it lives, and there are at most two.
 
 A session serves only reads that would get the same command line, which means the
-same model, language, surface, remembered facts and stream setting, and that come
+same model, language, surface, remembered facts, listed cameras and stream setting, and that come
 from the same client (`X-Claude-Caller`). Home Assistant does not say which person
 is speaking, so everyone who talks through one integration can be served by the
 same session. Nothing of one read reaches the next:
@@ -686,10 +723,10 @@ order. A line between reads ends the session. A line that the engine wrote for o
 read after it had confirmed the next reset would reach the next read, and only an
 engine tool that keeps running in the background could write one. A warm read's
 engine therefore must not be given such a tool. A read has no engine tools of its
-own, only Home Assistant's live context.
+own, only Home Assistant's live context and, with `cameras`, `look_at_camera`.
 
 Conversation history still travels in the prompt, as for a fresh read. A session
-never serves a camera question, a web read, an automation edit or a retry. It ends
+never serves a read with `image_entity`, a web read, an automation edit or a retry. It ends
 after 20 reads, after 10 minutes without one, when a read's context grows far past
 its first, on any read that does not end at its own answer (a timeout, an abort, a
 renamed tool, an engine error), and when the add-on stops. The next read then runs
