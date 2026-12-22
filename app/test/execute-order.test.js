@@ -323,14 +323,20 @@ test('a wait bounded by a time ends no earlier than that time, though a timer fi
 });
 
 test('a state stream that cannot connect keeps the cause\'s code', async () => {
-  const probe = http.createServer();
-  await new Promise((r) => { probe.listen(0, '127.0.0.1', r); });
-  const { port } = probe.address();
-  await new Promise((r) => { probe.close(r); });
-  await assert.rejects(
-    openStateStream({ url: `ws://127.0.0.1:${port}/api/websocket`, token: HA_TOKEN, entityIds: ['light.a'] }),
-    { code: 'ECONNREFUSED' },
-  );
+  // The test owns what it connects to: a listener that stays open and hangs up on every connection,
+  // so no freed port is ever used and another listener cannot take it.
+  const hangup = http.createServer();
+  hangup.on('connection', (socket) => { socket.destroy(); });
+  await new Promise((r) => { hangup.listen(0, '127.0.0.1', r); });
+  try {
+    const { port } = hangup.address();
+    await assert.rejects(
+      openStateStream({ url: `ws://127.0.0.1:${port}/api/websocket`, token: HA_TOKEN, entityIds: ['light.a'] }),
+      { code: 'ECONNRESET' },
+    );
+  } finally {
+    await new Promise((r) => { hangup.close(r); });
+  }
 });
 
 test('a state stream that ends during the wait says so on the earlier step, and the next step still runs', async () => {
