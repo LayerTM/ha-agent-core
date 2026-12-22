@@ -115,15 +115,17 @@ for (const status of [404, 500, 302]) {
 }
 
 test('no answer at all is unreachable', async () => {
+  // A listener that stays open and hangs up on every connection: no freed port is used.
   const dead = http.createServer();
+  dead.on('connection', (socket) => { socket.destroy(); });
   await new Promise((r) => dead.listen(0, '127.0.0.1', r));
   const origin = `http://127.0.0.1:${dead.address().port}`;
-  await new Promise((r) => dead.close(r));
   const relay = await startCoreRelay({ coreOrigin: origin, haToken: HA_TOKEN });
   try {
     assert.equal(await relay.probeAuth(), 'unreachable');
   } finally {
     relay.close();
+    await new Promise((r) => dead.close(r));
   }
 });
 
