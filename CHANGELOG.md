@@ -6,6 +6,23 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- `ws` 8.23.4 (was 8.23.3;
+  [release notes](https://github.com/websockets/ws/releases/tag/8.23.4)) fixes
+  two denial-of-service flaws a connected peer could trigger:
+  [GHSA-8862-65x6-997w](https://github.com/websockets/ws/security/advisories/GHSA-8862-65x6-997w)
+  (with `permessage-deflate`, decompression went on after a message had passed
+  the size limit) and
+  [GHSA-25qv-j4h4-x525](https://github.com/websockets/ws/security/advisories/GHSA-25qv-j4h4-x525)
+  (a frame delivered in very many tiny pieces blocked the event loop). The
+  console's terminal socket does not enable `permessage-deflate`, so only the
+  second applies to it; it accepts connections only from the Supervisor's
+  ingress gateway and from loopback. The prompt server's two WebSocket clients
+  for Home Assistant offer `permessage-deflate` and set a message size limit
+  (`maxPayload`), so both apply to them, with the server they connect to as the
+  peer.
+
 ### Added
 
 - `cameras` on a `read` of `POST /api/prompt`: the cameras the model may look at,
@@ -15,6 +32,12 @@ uses [Semantic Versioning](https://semver.org/).
   refuses a camera that was not listed, gives a run at most three pictures and
   records each one. `request_fields` of `GET /api/status` lists the field.
   `image_entity` works as before.
+
+### Changed
+
+- `playwright-core` 1.66.1 (was 1.66.0;
+  [release notes](https://github.com/microsoft/playwright/releases/tag/v1.66.1)),
+  used by the dashboard screenshot helper.
 
 ### Fixed
 
