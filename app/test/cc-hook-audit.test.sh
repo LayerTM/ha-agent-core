@@ -78,6 +78,8 @@ check "a dashboard write through a tool server" \
     "$(says "$(ok mcp__hass__set_dashboard '{"id":"lovelace"}')")" \
     'mcp__hass__set_dashboard: {"id":"lovelace"}'
 check "a read leaves no line" "$(lines "$(ok mcp__hass__get_state '{"id":"x"}')")" 0
+check "a template render only reads, so it leaves no line" \
+    "$(lines "$(ok mcp__hass__render_template '{"template":"{{ 1 }}"}')")" 0
 check "a preview is marked, not counted as a change" \
     "$(says "$(ok mcp__hass__set_dashboard '{"dry_run":true}')")" \
     'mcp__hass__set_dashboard (dry-run): {"dry_run":true}'
