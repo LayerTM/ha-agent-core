@@ -48,6 +48,8 @@ uses [Semantic Versioning](https://semver.org/).
 - A camera that answers with an animated picture no longer leaves its frames in
   the prompt server's work directory, and the read gets the first frame,
   downscaled like any other picture.
+- The audit log no longer records hass-mcp's `render_template` as a change: the
+  tool only renders a template, so it is listed with the other reads.
 
 ## [0.17.3] - 2026-12-17
 

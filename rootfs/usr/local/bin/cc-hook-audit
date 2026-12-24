@@ -24,11 +24,11 @@
 #     staleness there produces SILENCE, while staleness here produces an extra
 #     line. Noise is recoverable, a blind spot is not.
 #
-# Six read tools of the two bundled servers are named after nouns rather than
-# verbs — Playwright's browser_snapshot, browser_take_screenshot,
-# browser_console_messages and browser_network_requests, and hass-mcp's
-# system_overview and domain_summary_tool — so they are listed by their exact
-# names instead of by suffix. Suffix patterns were tried first and swallowed real
+# Seven read tools of the two bundled servers carry no read prefix — Playwright's
+# browser_snapshot, browser_take_screenshot, browser_console_messages and
+# browser_network_requests, and hass-mcp's system_overview, domain_summary_tool
+# and render_template — so they are listed by their exact names instead of by
+# suffix. Suffix patterns were tried first and swallowed real
 # writes on every other server: send_messages, approve_requests and
 # reset_snapshot all read as "reads". A list is acceptable on the READ side for
 # the reason above — if a server gains a read tool it costs one extra line, never
@@ -111,7 +111,7 @@ case "${tool}" in
         case "${tool##*__}" in
             get_*|list_*|read_*|find_*|search_*|query_*|fetch_*|describe_*|inspect_*) : ;;
             browser_snapshot|browser_take_screenshot|browser_console_messages|browser_network_requests) : ;;
-            system_overview|domain_summary_tool) : ;;
+            system_overview|domain_summary_tool|render_template) : ;;
             *)
                 # jq -c keeps the arguments on one line; the cap keeps a whole
                 # dashboard configuration from filling the log with one entry.
