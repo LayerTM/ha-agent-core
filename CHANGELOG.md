@@ -4,6 +4,37 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [0.18.1] - 2026-12-31
+
+### Security
+
+- Typed secrets (tokens, passwords, API keys, alarm and lock codes) in a command
+  or a tool's arguments are now masked in the audit log, which only the add-on's
+  own user can read. A secret passed without a name that marks it is not
+  recognised.
+
+### Fixed
+
+- A safety backup that fails no longer counts as made: the next risky change
+  tries again. The hook now reports the failure and its reason to the agent; an
+  add-on that wraps the hook has to pass that message on.
+- Service calls made through any Home Assistant address, or with `hass-cli`, are
+  now recorded in the audit log.
+
+### Changed
+
+- `@fontsource/jetbrains-mono` 6.0.2 (was 5.3.1;
+  [package](https://www.npmjs.com/package/@fontsource/jetbrains-mono/v/6.0.2)):
+  the two console font files are rebuilt upstream. They add the Vietnamese
+  letters and U+0302, and no longer carry U+0102 (Ă), which the browser now
+  draws from its fallback font.
+- `iconv-lite` 0.7.4 (was 0.7.3;
+  [release notes](https://github.com/pillarjs/iconv-lite/releases/tag/v0.7.4))
+  and `get-intrinsic` 1.3.2 (was 1.3.0;
+  [changelog](https://github.com/ljharb/get-intrinsic/blob/main/CHANGELOG.md)),
+  both used by the web server; the latter brings in `async-function`,
+  `async-generator-function` and `generator-function`.
+
 ## [0.18.0] - 2026-12-24
 
 ### Security

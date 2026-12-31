@@ -431,6 +431,25 @@ attempted and refused, and the log's silence reads as "nothing was done". Which
 events a hook is registered for is the consuming add-on's to write, not the
 core's; the marker is here, the registration is there.
 
+A service call made from the shell is recognised by its shape,
+`/api/services/<domain>/<service>` under any address, or `hass-cli service
+call`.
+
+**Secrets in the record.** The hook and the relay mask typed secrets before a
+command or a tool's arguments are cut to length and written
+(`app/server/audit-mask.js`): an `Authorization` or `Bearer` value, a key, flag
+or parameter named like a token, password, secret or API key, a `code` or `pin`
+key, credentials in a URL, and a JWT. A secret passed with none of these, such
+as a bare positional argument, is not recognised. The log is readable by the
+add-on's own user only.
+
+**The safety backup.** `rootfs/usr/local/bin/cc-hook-backup` backs Home
+Assistant up before a risky change, at most once in ten minutes, and counts only
+a backup that was made. When it fails, the hook still allows the call and prints
+one line of JSON, `hookSpecificOutput.additionalContext`, saying so; the next
+risky change tries again. A host that runs the hook through a wrapper has to
+pass that output to its agent.
+
 ### Confirmed writes
 
 A `write` carries out its confirmed `intents` without an agent

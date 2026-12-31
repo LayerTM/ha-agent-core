@@ -323,6 +323,24 @@ test('an argument cannot forge a line of its own, and a long one is cut', async 
   }
 });
 
+test('a typed secret is masked before the arguments are cut', async () => {
+  const h = await withRecording(ok);
+  try {
+    const token = h.relay.issue('run-11', { basenames: ['SetThing'] });
+    await h.call(token, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'SetThing', arguments: { note: 'p'.repeat(250), password: 'example-FAKE-secret' } },
+    });
+    assert.equal(h.lines.length, 1);
+    assert.ok(!h.lines[0].includes('FAKE'), h.lines[0]);
+    assert.ok(h.lines[0].includes('"password":"***"'), h.lines[0]);
+  } finally {
+    h.done();
+  }
+});
+
 test('a preview is told from a change, and a refusal from both', async () => {
   const h = await withRecording((sent) => {
     if (sent.params && sent.params.name === 'Failing') {
