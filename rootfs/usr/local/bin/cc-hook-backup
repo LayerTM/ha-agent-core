@@ -4,6 +4,10 @@
 # edit to a config file) make a focused HA-Core backup first. Always ALLOWS the
 # tool (exit 0); debounced so it makes at most one backup per window, and prunes
 # its own old auto-backups so they never pile up.
+#
+# Output: nothing, unless the backup failed. Then one JSON object on one line,
+# hookSpecificOutput.additionalContext, which tells the agent and decides nothing
+# about the call. A host that wraps this hook has to pass that line on.
 set -o pipefail
 # shellcheck source-path=SCRIPTDIR source=../lib/addon-branding.sh
 source "${BASH_SOURCE[0]%/*}/../lib/addon-branding.sh"
@@ -11,6 +15,8 @@ source "${BASH_SOURCE[0]%/*}/../lib/addon-branding.sh"
 source "${BASH_SOURCE[0]%/*}/../lib/ha-curl.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/audit-time.sh
 source "${BASH_SOURCE[0]%/*}/../lib/audit-time.sh"
+# shellcheck source-path=SCRIPTDIR source=../lib/audit-mask.sh
+source "${BASH_SOURCE[0]%/*}/../lib/audit-mask.sh"
 
 input="$(cat)"
 tool="$(printf '%s' "${input}" | jq -r '.tool_name // ""' 2>/dev/null)"
@@ -23,8 +29,8 @@ case "${tool}" in
             *"ha core restart"*|*"ha core stop"*|*"ha core update"*|*"ha core rebuild"*) risky=1 ;;
             *"homeassistant/restart"*|*"homeassistant/stop"*) risky=1 ;;
         esac
-        if [ "${risky}" = 0 ] && printf '%s' "${cmd}" \
-             | grep -qE '\b(rm|rmdir|truncate|shred)\b[^|]*(/homeassistant|/config)/'; then
+        if [ "${risky}" = 0 ] \
+             && grep -qE '\b(rm|rmdir|truncate|shred)\b[^|]*(/homeassistant|/config)/' <<< "${cmd}"; then
             risky=1
         fi
         ;;
@@ -37,31 +43,59 @@ esac
 
 # Debounce (default 10 min) — at most one auto-backup per window.
 DEBOUNCE="${CLAUDE_BACKUP_DEBOUNCE_SEC:-600}"
-marker=/data/.claude-last-backup
-now="$(date +%s)"; last=0
-[ -f "${marker}" ] && last="$(cat "${marker}" 2>/dev/null || echo 0)"
-[ $(( now - last )) -ge "${DEBOUNCE}" ] 2>/dev/null || exit 0
-echo "${now}" > "${marker}"
+DATA_DIR="${CC_AUDIT_DATA_DIR:-/data}"
+marker="${DATA_DIR}/.claude-last-backup"   # when the last backup was MADE
+failure="${DATA_DIR}/.claude-backup-failed" # the last failure: an id, then why
+
+tell_failure() {
+    jq -cn --arg why "$1" '{hookSpecificOutput: {hookEventName: "PreToolUse", additionalContext:
+        ("The safety backup before this change FAILED, so there is no new restore point. Reason: " + $why)}}'
+}
 
 # One record, one line: a multi-line error from ha-backup must not add lines of
 # its own to the audit log (ha-usage reads chat spend from whole lines).
 audit_line() {
-    printf '%s  %s\n' "$(audit_timestamp)" "$(printf '%s' "$1" | tr '\000-\037\177' ' ')" >> /data/claude-audit.log
+    umask 077
+    printf '%s  %s\n' "$(audit_timestamp)" "$(printf '%s' "$1" | tr '\000-\037\177' ' ')" >> "${DATA_DIR}/claude-audit.log"
+    chmod 600 "${DATA_DIR}/claude-audit.log" 2>/dev/null
 }
+
+# Hooks that run in parallel take turns. One that waited behind a backup sees its
+# result: the marker if it was made; a new failure record if it was not, and then
+# reports that failure instead of starting a second long attempt inside the same
+# hook timeout. The change after that tries again.
+seen="$(head -n 1 "${failure}" 2>/dev/null)"
+exec 9>>"${DATA_DIR}/.claude-backup-lock"
+flock 9
+
+now="$(date +%s)"; last=0
+[ -f "${marker}" ] && last="$(cat "${marker}" 2>/dev/null || echo 0)"
+[ $(( now - last )) -ge "${DEBOUNCE}" ] 2>/dev/null || exit 0
+if [ -f "${failure}" ] && [ "$(head -n 1 "${failure}")" != "${seen}" ]; then
+    tell_failure "$(tail -n +2 "${failure}")"
+    exit 0
+fi
 
 # The claude-auto- prefix and the marker file name stay as they are: the backups
 # made so far are found and pruned by that prefix.
 name="claude-auto-$(date +%Y%m%d-%H%M%S)"
-if out="$(timeout 150 ha-backup "${name}" 2>&1)"; then
-    audit_line "backup: ${out}"
-    ha-notify "Safety backup before a risky change — ${out}" "$(branding_name_or_fallback agentName) · backup" >/dev/null 2>&1 || true
-    # Keep only the newest 3 auto-backups.
-    stale="$(ha_curl "${SUPERVISOR_TOKEN}" -sS http://supervisor/backups 2>/dev/null \
-        | jq -r '(.data.backups // []) | map(select(.name | startswith("claude-auto-"))) | sort_by(.date) | reverse | .[3:] | .[].slug' 2>/dev/null)"
-    for s in ${stale}; do
-        ha_curl "${SUPERVISOR_TOKEN}" -sS -X DELETE "http://supervisor/backups/${s}" >/dev/null 2>&1 || true
-    done
-else
-    audit_line "backup FAILED: ${out}"
+if ! out="$(timeout 150 ha-backup "${name}" 2>&1)"; then
+    why="$(printf '%s' "${out:-ha-backup gave no answer within 150 seconds}" | mask_secrets | head -c 400)"
+    printf '%s.%s\n%s\n' "$$" "${now}" "${why}" > "${failure}"
+    audit_line "backup FAILED: ${why}"
+    tell_failure "${why}"
+    exit 0
 fi
+date +%s > "${marker}"
+rm -f "${failure}"
+exec 9>&-
+
+audit_line "backup: ${out}"
+ha-notify "Safety backup before a risky change — ${out}" "$(branding_name_or_fallback agentName) · backup" >/dev/null 2>&1 || true
+# Keep only the newest 3 auto-backups.
+stale="$(ha_curl "${SUPERVISOR_TOKEN}" -sS http://supervisor/backups 2>/dev/null \
+    | jq -r '(.data.backups // []) | map(select(.name | startswith("claude-auto-"))) | sort_by(.date) | reverse | .[3:] | .[].slug' 2>/dev/null)"
+for s in ${stale}; do
+    ha_curl "${SUPERVISOR_TOKEN}" -sS -X DELETE "http://supervisor/backups/${s}" >/dev/null 2>&1 || true
+done
 exit 0

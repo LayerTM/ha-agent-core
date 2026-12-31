@@ -6,6 +6,21 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [0.18.1] - 2026-12-31
 
+### Security
+
+- Typed secrets (tokens, passwords, API keys, alarm and lock codes) in a command
+  or a tool's arguments are now masked in the audit log, which only the add-on's
+  own user can read. A secret passed without a name that marks it is not
+  recognised.
+
+### Fixed
+
+- A safety backup that fails no longer counts as made: the next risky change
+  tries again. The hook now reports the failure and its reason to the agent; an
+  add-on that wraps the hook has to pass that message on.
+- Service calls made through any Home Assistant address, or with `hass-cli`, are
+  now recorded in the audit log.
+
 ### Changed
 
 - `@fontsource/jetbrains-mono` 6.0.2 (was 5.3.1;

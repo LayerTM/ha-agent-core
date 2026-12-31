@@ -35,6 +35,7 @@ const https = require('node:https');
 const {
   MAX_BODY_BYTES, judgeClientBody, filterServerJson, createSseFilter,
 } = require('./mcp-filter');
+const { maskSecrets } = require('../audit-mask');
 const { haBasename } = require('./ha-tool-names');
 const { createStateNames } = require('./state-names');
 const { readExposedIds } = require('./exposure');
@@ -219,7 +220,7 @@ function describeCall(call, mark) {
   } catch {
     args = '(arguments that are not JSON)';
   }
-  const line = `${call.name || '(unnamed tool)'} run=${call.runId}${mark}: ${capBytes(args, ARGS_CAP)}`;
+  const line = `${call.name || '(unnamed tool)'} run=${call.runId}${mark}: ${capBytes(maskSecrets(args), ARGS_CAP)}`;
   return capBytes(line.replace(CONTROL, ' '), LINE_CAP);
 }
 

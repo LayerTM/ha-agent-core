@@ -53,6 +53,8 @@ set -o pipefail
 
 # shellcheck source-path=SCRIPTDIR source=../lib/audit-time.sh
 source "${BASH_SOURCE[0]%/*}/../lib/audit-time.sh"
+# shellcheck source-path=SCRIPTDIR source=../lib/audit-mask.sh
+source "${BASH_SOURCE[0]%/*}/../lib/audit-mask.sh"
 
 # Same override convention as cc-alerts and cc-monitor, so the read/write split
 # below can be exercised by a test without a container.
@@ -93,8 +95,15 @@ esac
 case "${tool}" in
     Bash)
         cmd="$(printf '%s' "${input}" | jq -r '.tool_input.command // ""' 2>/dev/null)"
-        if printf '%s' "${cmd}" | grep -qE 'core/api/services/[a-z_]+/[a-z_]+|ha core (restart|stop|start|update|reload|rebuild)|ha backups|\bha-backup\b'; then
-            line="${ts}  cmd${outcome}: $(printf '%s' "${cmd}" | tr '\n' ' ' | head -c 300)"
+        # A service call is known by its shape, `/api/services/<domain>/<service>`
+        # under any address, not by a list of hosts; reading /api/services itself
+        # has no domain and leaves no line. A command split over lines is one.
+        # (No pipe into `grep -q`: under pipefail a long command could be missed.)
+        # Continued lines are joined first, as the shell joins them, so what is matched, masked and written
+        # is the command as the shell runs it.
+        flat="${cmd//\\$'\n'/}"; flat="${flat//$'\n'/ }"
+        if grep -qE '/api/services/[^[:space:]/]+/[^[:space:]/]+|\bhass-cli\b[^|;&]*[[:space:]]service[[:space:]]+call\b|ha[[:space:]]+core[[:space:]]+(restart|stop|start|update|reload|rebuild)|ha[[:space:]]+backups|\bha-backup\b' <<< "${flat}"; then
+            line="${ts}  cmd${outcome}: $(printf '%s' "${flat}" | mask_secrets | head -c 300)"
         fi
         ;;
     Edit|Write|MultiEdit|NotebookEdit)
@@ -120,7 +129,7 @@ case "${tool}" in
                 # the relay uses: a preview that failed changed nothing either
                 # way, and the preview is the stronger statement about the home.
                 args="$(printf '%s' "${input}" | jq -c '.tool_input // {}' 2>/dev/null | tr -d '\n')"
-                line="${ts}  ${tool}${preview:-${outcome}}: $(printf '%s' "${args}" | head -c 300)"
+                line="${ts}  ${tool}${preview:-${outcome}}: $(printf '%s' "${args}" | mask_secrets | head -c 300)"
                 ;;
         esac
         ;;
@@ -134,5 +143,11 @@ esac
 # reaches the log in a single write whatever part of it the model chose (a tool
 # name has no length limit of its own); a longer one could be split by a line
 # the prompt server appends at the same moment.
-[ -n "${line}" ] && printf '%s\n' "$(printf '%s' "${line}" | tr '\000-\037\177' ' ' | head -c 1000)" >> "${DATA_DIR}/claude-audit.log"
+# The log is for root alone, the one user that writes and reads it (the hooks,
+# the prompt server, ha-audit and ha-usage).
+if [ -n "${line}" ]; then
+    umask 077
+    printf '%s\n' "$(printf '%s' "${line}" | tr '\000-\037\177' ' ' | head -c 1000)" >> "${DATA_DIR}/claude-audit.log"
+    chmod 600 "${DATA_DIR}/claude-audit.log" 2>/dev/null
+fi
 exit 0

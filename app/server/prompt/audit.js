@@ -17,11 +17,16 @@ const fs = require('node:fs');
 // and let the next action be refused. That refusal is the server's decision, not
 // this module's: here the state is published and the errno is named.
 
+// The log is for the add-on's own user alone: created that way, and an older
+// file is narrowed at start.
+const appendPrivate = (file, data, done) => fs.appendFile(file, data, { mode: 0o600 }, done);
+
 /**
  * @param {string} file the audit log
- * @param {{ now?: () => Date, appendFile?: typeof fs.appendFile, announce?: (line: string) => void }} [deps]
+ * @param {{ now?: () => Date, appendFile?: (file: string, data: string, done: (err: NodeJS.ErrnoException | null) => void) => void,
+ *   chmod?: typeof fs.chmod, announce?: (line: string) => void }} [deps]
  */
-function createAuditSink(file, { now = () => new Date(), appendFile = fs.appendFile, announce = console.error } = {}) {
+function createAuditSink(file, { now = () => new Date(), appendFile = appendPrivate, chmod = fs.chmod, announce = console.error } = {}) {
   // The errno of the last append that failed, until one succeeds. null means the
   // record is being kept, as far as anything actually attempted can say.
   let code = null;
@@ -107,7 +112,9 @@ function createAuditSink(file, { now = () => new Date(), appendFile = fs.appendF
             if (err) failed(err);
             else cleared();
           } catch { /* a broken announcer must not end the add-on */ }
-          resolve(code === null);
+          if (err) resolve(false);
+          // Best effort: a file system without modes still keeps the record.
+          else chmod(file, 0o600, () => resolve(code === null));
         });
       });
     },
