@@ -111,12 +111,19 @@ CLAUDE_CONSOLE_PORT=8099 /usr/local/bin/node "${AGENT_CONSOLE_DIR}/server/starti
 starting_pid=$!
 # If initialization exits early the placeholder must not outlive it and keep the
 # port from the console's next attempt.
-# The hook that is running is named when the start ends in it.
+# The hook that is running is named when the start ends in it, unless the start
+# ends because the add-on is being stopped. s6 runs this script in the service's
+# directory and knows whether it was told to take the service down; the exit
+# status does not say. A TERM trap would not do either: bash holds it until the
+# running command returns, which delays the stop.
 current_hook=""
+service_dir="${PWD}"
 on_exit() {
     local status=$?
     kill "${starting_pid}" 2>/dev/null || true
-    if [ -n "${current_hook}" ]; then
+    if [ "$(/command/s6-svstat -o wantedup "${service_dir}" 2>/dev/null)" = false ]; then
+        bashio::log.info "Stopped before the start finished"
+    elif [ -n "${current_hook}" ]; then
         bashio::log.error "${current_hook} failed (exit status ${status}); the add-on does not start"
     fi
 }
