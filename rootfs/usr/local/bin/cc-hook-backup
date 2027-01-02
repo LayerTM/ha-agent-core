@@ -80,7 +80,10 @@ fi
 # made so far are found and pruned by that prefix.
 name="claude-auto-$(date +%Y%m%d-%H%M%S)"
 if ! out="$(timeout 150 ha-backup "${name}" 2>&1)"; then
-    why="$(printf '%s' "${out:-ha-backup gave no answer within 150 seconds}" | mask_secrets | head -c 400)"
+    # ha-backup starts its own message with the prefix the audit line gets here;
+    # other output may precede it, so it is taken out wherever it stands.
+    said="${out:-ha-backup gave no answer within 150 seconds}"
+    why="$(printf '%s' "${said//backup FAILED: /}" | mask_secrets | head -c 400)"
     printf '%s.%s\n%s\n' "$$" "${now}" "${why}" > "${failure}"
     audit_line "backup FAILED: ${why}"
     tell_failure "${why}"
