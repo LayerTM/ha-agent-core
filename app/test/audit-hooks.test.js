@@ -14,7 +14,8 @@ const BIN = path.resolve(__dirname, '../../rootfs/usr/local/bin');
 const has = (cmd) => spawnSync('bash', ['-c', `command -v ${cmd}`]).status === 0;
 
 // A data directory and a PATH on which ha-backup is a stub: it counts its calls,
-// takes a moment, and fails while the file `fail` exists. flock and timeout are
+// takes a moment, fails while the file `fail` exists (after a line of other
+// noise), and ends as a timed-out one does while `mute` exists. flock and timeout are
 // stood in only where the machine has none (a developer's macOS).
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'core-hooks-'));
@@ -23,7 +24,8 @@ function fixture(t) {
   fs.mkdirSync(stubs);
   const stub = (name, body) => fs.writeFileSync(path.join(stubs, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
   stub('ha-backup', `echo x >> "${dir}/calls"; sleep 1
-if [ -e "${dir}/fail" ]; then echo 'backup FAILED: no space left, token=fake-backup-secret' >&2; exit 1; fi
+if [ -e "${dir}/mute" ]; then exit 124; fi
+if [ -e "${dir}/fail" ]; then echo 'warning: slow answer' >&2; echo 'backup FAILED: no space left, token=fake-backup-secret' >&2; exit 1; fi
 echo "backup created: $1 (abc123)"`);
   stub('ha-notify', 'exit 0');
   stub('curl', 'exit 0');
@@ -69,6 +71,32 @@ test('a failed backup leaves no marker, tells the agent, and the next change tri
   assert.equal(fx.calls(), 2);
   assert.equal(next.out, '');
   assert.match(fx.read('.claude-last-backup'), /^\d+\n$/);
+});
+
+// The audit log's failure line, less its timestamp. The prefix is there once.
+function failureLine(fx) {
+  const line = fx.read('claude-audit.log').replace(/^\S+ \S+ {2}/, '').replace(/\n$/, '');
+  assert.match(line, /^backup FAILED: /);
+  assert.equal(line.split('backup FAILED: ').length, 2, line);
+  return line;
+}
+
+const reason = (run) => JSON.parse(run.out).hookSpecificOutput.additionalContext;
+
+test('a refusal is logged and told under one prefix', async (t) => {
+  const fx = fixture(t);
+  fs.writeFileSync(path.join(fx.dir, 'fail'), '');
+  const run = await backup(fx);
+  assert.match(failureLine(fx), /warning: slow answer .*no space left/);
+  assert.doesNotMatch(reason(run), /backup FAILED: /);
+});
+
+test('a backup that gives no answer is logged under one prefix', async (t) => {
+  const fx = fixture(t);
+  fs.writeFileSync(path.join(fx.dir, 'mute'), '');
+  const run = await backup(fx);
+  assert.equal(failureLine(fx), 'backup FAILED: ha-backup gave no answer within 150 seconds');
+  assert.match(reason(run), /Reason: ha-backup gave no answer within 150 seconds$/);
 });
 
 test('one successful backup serves the window', async (t) => {
