@@ -438,9 +438,11 @@ call`.
 **Secrets in the record.** The hook and the relay mask typed secrets before a
 command or a tool's arguments are cut to length and written
 (`app/server/audit-mask.js`): an `Authorization` or `Bearer` value, a key, flag
-or parameter named like a token, password, secret or API key, a `code` or `pin`
-key, credentials in a URL, and a JWT. A secret passed with none of these, such
-as a bare positional argument, is not recognised. The log is readable by the
+or parameter named like a token, password, secret or API key, the list element
+or `value` field that belongs to such a name, a `code` or `pin` key, credentials
+in a URL, and a JWT. Where the quoting of a command can be read in more than one
+way, more is masked rather than less. A secret passed with none of these, such as
+a bare positional argument, is not recognised. The log is readable by the
 add-on's own user only.
 
 **The safety backup.** `rootfs/usr/local/bin/cc-hook-backup` backs Home

@@ -100,10 +100,11 @@ case "${tool}" in
         # has no domain and leaves no line. A command split over lines is one.
         # (No pipe into `grep -q`: under pipefail a long command could be missed.)
         # Continued lines are joined first, as the shell joins them, so what is matched, masked and written
-        # is the command as the shell runs it.
-        flat="${cmd//\\$'\n'/}"; flat="${flat//$'\n'/ }"
+        # is the command as the shell runs it. The other line ends stay until it is masked: a comment ends there.
+        cmd="${cmd//\\$'\n'/}"; flat="${cmd//$'\n'/ }"
         if grep -qE '/api/services/[^[:space:]/]+/[^[:space:]/]+|\bhass-cli\b[^|;&]*[[:space:]]service[[:space:]]+call\b|ha[[:space:]]+core[[:space:]]+(restart|stop|start|update|reload|rebuild)|ha[[:space:]]+backups|\bha-backup\b' <<< "${flat}"; then
-            line="${ts}  cmd${outcome}: $(printf '%s' "${flat}" | mask_secrets | head -c 300)"
+            masked="$(printf '%s' "${cmd}" | mask_secrets)"
+            line="${ts}  cmd${outcome}: $(printf '%s' "${masked//$'\n'/ }" | head -c 300)"
         fi
         ;;
     Edit|Write|MultiEdit|NotebookEdit)
