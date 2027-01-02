@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `area` on a `read` of `POST /api/prompt`: the name of the area the request was
+  spoken from. The model uses it only when the request needs a room and names
+  none, so "turn on the light" said to a voice satellite has a target.
+  `request_fields` of `GET /api/status` lists the field.
+
 ## [0.18.1] - 2026-12-31
 
 ### Security

@@ -148,6 +148,11 @@ test('a malformed body is refused before anything runs, with a code a client can
     [{ body: { mode: 'write', intents: INTENT, image_entity: 'camera.door' } }, 400, { error: 'image_entity is only valid with mode "read"', code: 'mode_mismatch', field: 'image_entity' }],
     [{ body: { mode: 'write', intents: INTENT, confirmation: 'maybe' } }, 400, { error: 'confirmation must be "auto" or "confirmed"', code: 'invalid_field', field: 'confirmation' }],
     [{ body: { mode: 'write', intents: [] } }, 400, { error: 'intents must be an array of 1-5 entries', code: 'invalid_intents', field: 'intents' }],
+    [{ body: { mode: 'write', intents: INTENT, area: 'Kitchen' } }, 400, { error: 'area is only valid with mode "read"', code: 'mode_mismatch', field: 'area' }],
+    ...[
+      null, 7, ['Kitchen'], { name: 'Kitchen' }, '', '   ', '\u200B\u202E', 'x'.repeat(81), '😀'.repeat(81),
+      'two\nlines', 'two\rlines', 'two\u2028lines', 'two\u0085lines', 'a\u0000b', 'a\tb', 'a\u001Bb',
+    ].map((area) => [{ body: { prompt: 'x', area } }, 400, { error: 'area must be one line of 1-80 characters', code: 'invalid_field', field: 'area' }]),
     [{ body: { mode: 'write', intents: INTENT, memory: [] } }, 400, { error: 'memory is only valid with mode "read"', code: 'mode_mismatch', field: 'memory' }],
     ...[
       { id: 'a' },
@@ -456,6 +461,37 @@ test('no delta carries any part of a secret, however long, and nothing the run k
     assert.equal(done.text, 'Here it is: [REDACTED] and that is all I can say about it, really.');
     assert.equal(deltas, done.text);
   }
+});
+
+test('the area a read was spoken from reaches that run alone, and the audit says only that there was one', async () => {
+  const ask = (body) => post({ conversation_id: 'c-area-1', surface: 'voice', ...body });
+  assert.equal((await ask({ prompt: 'turn on the light', area: ' Zimmer\u202E 7 ' })).status, 200);
+  assert.equal(state.runs[0].area, 'Zimmer 7', 'as one line of visible text');
+  const lines = auditLines.filter((l) => l.startsWith('prompt[read]'));
+  assert.match(lines[0], / area=1 /);
+  assert.ok(auditLines.every((l) => !l.includes('Zimmer')), 'the name is not logged');
+
+  // The same conversation from another place, then from nowhere known.
+  let handed;
+  state.script.push((opts) => { handed = structuredClone(opts.history); return okOutcome(); });
+  await ask({ prompt: 'and here?', area: 'Porch' });
+  assert.equal(state.runs[1].area, 'Porch');
+  assert.ok(handed.length > 0, 'the turn before is in the history');
+  assert.doesNotMatch(JSON.stringify(handed), /Zimmer/, 'without its area');
+  auditLines.length = 0;
+  await ask({ prompt: 'and now?' });
+  assert.equal(state.runs[2].area, undefined);
+  assert.ok(auditLines.every((l) => !l.includes(' area=')));
+
+  for (const area of ['x'.repeat(80), '😀'.repeat(80), 'Вітальня "біля каміна"']) {
+    assert.equal((await post({ prompt: 'x', area })).status, 200, area);
+  }
+});
+
+test('a retried read keeps its area', async () => {
+  state.script.push(() => errorOutcome('no-result'), () => okOutcome());
+  assert.equal((await post({ prompt: 'turn on the light', area: 'Kitchen' })).status, 200);
+  assert.deepEqual(state.runs.map((r) => r.area), ['Kitchen', 'Kitchen']);
 });
 
 test('remembered facts reach the run normalized, a suggested change comes back, and no fact text is logged', async () => {

@@ -309,6 +309,21 @@ function oneLine(text) {
   return sanitizePrompt(text).replace(FORMAT_OR_LONE_SURROGATE_RE, '').replace(/\s+/g, ' ').trim();
 }
 
+// A name the owner gave something of the home (a camera, an area): one line.
+const MAX_LABEL_CHARS = 80;
+// eslint-disable-next-line no-control-regex -- a label is one line
+const NOT_ONE_LINE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+function isLabel(value) {
+  return typeof value === 'string' && value.trim() !== '' && [...value].length <= MAX_LABEL_CHARS && !NOT_ONE_LINE.test(value);
+}
+
+// The request's `area`: {ok:true, area} as one line of visible text, or {ok:false, error}.
+function validateArea(raw) {
+  const area = isLabel(raw) ? oneLine(raw) : '';
+  return area ? { ok: true, area } : { ok: false, error: `area must be one line of 1-${MAX_LABEL_CHARS} characters` };
+}
+
 function factText(raw) {
   if (typeof raw !== 'string') return '';
   const text = oneLine(raw);
@@ -374,6 +389,9 @@ module.exports = {
   validateMemoryChange,
   factText,
   oneLine,
+  isLabel,
+  validateArea,
+  MAX_LABEL_CHARS,
   MEMORY_MAX_BYTES,
   buildRedactor,
   redactDeep,

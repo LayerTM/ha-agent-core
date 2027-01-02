@@ -12,7 +12,7 @@ const crypto = require('node:crypto');
 const express = require('express');
 const {
   ipAllowed, tokenMatches, sanitizePrompt, sanitizeId,
-  validateIntents, validateMemory, factText, MEMORY_MAX_BYTES, redactDeep, sha12, streamableEnd,
+  validateIntents, validateMemory, validateArea, factText, MEMORY_MAX_BYTES, redactDeep, sha12, streamableEnd,
 } = require('./security');
 const { adapter, branding, REFUSED_CREDENTIALS } = require('../adapter-contract');
 const {
@@ -91,7 +91,7 @@ const PROTECT_SECRETS_LEVELS = new Set(['kernel', 'cli-only', 'off']);
 
 const BODY_KEYS = new Set([
   'prompt', 'mode', 'conversation_id', 'intents', 'confirmation', 'image_entity', 'stream', 'language',
-  'surface', 'edit_automation', 'memory', 'web', 'cameras',
+  'surface', 'edit_automation', 'memory', 'web', 'cameras', 'area',
 ]);
 
 // A version published on /api/status is a plain token, whatever the agent printed.
@@ -1071,6 +1071,18 @@ function createPromptApp({
         ({ memory } = checked);
       }
 
+      // The area the request was spoken from (read only): data for this run's
+      // input, for a request that names no room. Never stored, never logged.
+      let area;
+      if (body.area !== undefined) {
+        if (mode !== 'read') {
+          return sendError(res, 'mode_mismatch', { message: 'area is only valid with mode "read"', field: 'area' });
+        }
+        const checked = validateArea(body.area);
+        if (!checked.ok) return sendError(res, 'invalid_field', { message: checked.error, field: 'area' });
+        ({ area } = checked);
+      }
+
       // Camera vision: an optional camera entity to snapshot and let Claude SEE.
       // Read-only, strict entity format; the integration must only pass cameras
       // the user has exposed to Assist (that is the outer boundary).
@@ -1113,7 +1125,7 @@ function createPromptApp({
         if (mode !== 'read') {
           return sendError(res, 'mode_mismatch', { message: 'web is only valid with mode "read"', field: 'web' });
         }
-        for (const field of ['memory', 'edit_automation', 'image_entity', 'cameras']) {
+        for (const field of ['memory', 'area', 'edit_automation', 'image_entity', 'cameras']) {
           if (body[field] !== undefined) {
             return sendError(res, 'mode_mismatch', { message: `${field} is not valid with web`, field });
           }
@@ -1371,6 +1383,8 @@ function createPromptApp({
             editAutomation: body.edit_automation,
             // Remembered facts → rendered as data; the answer may suggest a change.
             memory,
+            // Where the request was spoken from → data for this turn alone.
+            area,
             // Cameras the model may look at, through the relay's own tool.
             cameras,
             // Live `ha` tool names, so a run allowlists what HA actually publishes.
@@ -1436,7 +1450,7 @@ function createPromptApp({
         + `${imageEntity ? ` img=${imageEntity}${imagePath ? '' : '(fetch-failed)'}` : ''}${cameras ? ` cameras=${cameras.length}` : ''}`
         + ` lang=${language} langdir=${safeLangTag(body.language) || '-'}`
         + ` surface=${body.surface || '-'} model=${sanitizeId(resolvedModel, 64) || 'default'}`
-        + `${body.edit_automation !== undefined ? ' edit=1' : ''}${memory ? ` memory=${memory.length}` : ''}`
+        + `${body.edit_automation !== undefined ? ' edit=1' : ''}${memory ? ` memory=${memory.length}` : ''}${area ? ' area=1' : ''}`
         + `${grant ? ' web=1' : ''}${servedWarm ? ' warm=1' : ''} ${detail}`;
 
       // A streaming READ must NEVER terminate with `{type:"error"}` — the

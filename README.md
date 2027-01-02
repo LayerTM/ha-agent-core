@@ -566,6 +566,23 @@ the client to confirm with the user; it is absent on every other turn and on a
 request without `memory`. A client that keeps facts sends `memory` (an empty
 list when it has none yet) so that the first fact can be suggested.
 
+### The area a request was spoken from
+
+A `read` may carry `area`, the name of the area the person is speaking from (a
+voice satellite's, for example), so that "turn on the light" has a room: one line
+of 1-80 characters. Invisible format characters (zero-width, bidi controls) are
+removed. Anything else is refused with `invalid_field`; a `write` or a
+[web read](#web-reads) carrying it is refused with `mode_mismatch`.
+
+It goes into the run's input as data, one quoted line before the current message.
+The model is told to use it only when the message needs a room and neither names
+one nor refers back to one, and that it never changes what the message asks for:
+"all lights" stays all the lights of the home. It changes nothing a run may do.
+
+It belongs to one turn. It is not added to the conversation's history, so a later
+turn has only the area it carries itself, or none. The audit line says `area=1`,
+not the name.
+
 ### Cameras
 
 A `read` may carry `cameras`, the cameras the model may look at when the question
@@ -606,9 +623,9 @@ the run reports it did:
 - the answer is `text` only: `proposal` is always `null`, and there is never an
   `automation` or a `memory_change`, whatever the model returned;
 - the run has no Home Assistant tool and no relay token, and is given no
-  conversation history, no facts and no camera; a web read carrying `memory`,
-  `edit_automation`, `image_entity` or `cameras` is refused with `mode_mismatch`,
-  as is a `write` carrying `web`;
+  conversation history, no facts, no area and no camera; a web read carrying `memory`,
+  `area`, `edit_automation`, `image_entity` or `cameras` is refused with
+  `mode_mismatch`, as is a `write` carrying `web`;
 - the turn is not added to the conversation's history, so a later turn of the
   same conversation never reads what the web said.
 
@@ -745,7 +762,8 @@ engine tool that keeps running in the background could write one. A warm read's
 engine therefore must not be given such a tool. A read has no engine tools of its
 own, only Home Assistant's live context and, with `cameras`, `look_at_camera`.
 
-Conversation history still travels in the prompt, as for a fresh read. A session
+Conversation history and the [area](#the-area-a-request-was-spoken-from) travel in the
+prompt, as for a fresh read, so one session serves every area. A session
 never serves a read with `image_entity`, a web read, an automation edit or a retry. It ends
 after 20 reads, after 10 minutes without one, when a read's context grows far past
 its first, on any read that does not end at its own answer (a timeout, an abort, a

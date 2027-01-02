@@ -6,11 +6,12 @@
 // tool is, says and answers is here; who may call it, how often, and the reading
 // itself are the relay's (core-relay.js).
 
+const { isLabel, MAX_LABEL_CHARS } = require('./security');
+
 const LOOK_AT_CAMERA = 'look_at_camera';
 // Pictures one run may take, failed ones included.
 const MAX_LOOKS = 3;
 const MAX_CAMERAS = 32;
-const MAX_LABEL_CHARS = 80;
 // A picture travels as base64, a third larger, and an engine may print every tool
 // result it got: the pictures of one run together stay within half of what a run may
 // print (STREAM_CAP_BYTES in run.js). A downscaled camera frame is far below this.
@@ -19,14 +20,8 @@ const MAX_PICTURE_BYTES = 1024 * 1024;
 // Only a well-formed `camera.<object_id>` may be read; which cameras a caller may
 // name is the caller's to decide (those exposed to the assistant).
 const CAMERA_ENTITY_RE = /^camera\.[a-z0-9_]{1,120}$/;
-// eslint-disable-next-line no-control-regex -- a label is one line
-const NOT_ONE_LINE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
 /** @typedef {{entity_id: string, name: string, area?: string}} Camera */
-
-function isLabel(value) {
-  return typeof value === 'string' && value.trim() !== '' && [...value].length <= MAX_LABEL_CHARS && !NOT_ONE_LINE.test(value);
-}
 
 /**
  * The `cameras` of a request, checked.
