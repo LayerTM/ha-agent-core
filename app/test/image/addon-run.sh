@@ -378,6 +378,49 @@ eq "a failing step in engine_prompt_settings ends the start" "$(tail -n1 "${P}/h
 contains "the failed hook is named" "${P}/run.out" "engine_prompt_settings failed (exit status 1); the add-on does not start"
 [ -e "${P}/console.env" ] && bad "and no console" || ok "and no console"
 
+echo "5. under s6: a requested stop is not a failed start"
+# supervised <hook body of engine_auth> <end>: the start script as s6 runs it,
+# in a service directory. <end> is a command given that directory, run once
+# engine_auth is under way.
+supervised() {
+    local service=/tmp/service supervisor
+    engine_hooks
+    printf 'engine_auth() { : > /pins/in-hook; %s; }\n' "$1" >> /usr/local/lib/engine-hooks.sh
+    options '{}'
+    rm -rf "${service}" && mkdir -p "${service}"
+    printf '#!/bin/sh\nexec env -i PATH=%s HOME=/root bashio /usr/local/bin/addon-run >%s/run.out 2>&1\n' \
+        "${BASE_PATH}" "${P}" > "${service}/run"
+    # One start only.
+    printf '#!/bin/sh\nexec /command/s6-svc -O .\n' > "${service}/finish"
+    chmod +x "${service}/run" "${service}/finish"
+    PATH="/command:${PATH}" /command/s6-supervise "${service}" &
+    supervisor=$!
+    for _ in $(seq 100); do [ -e "${P}/in-hook" ] && break; sleep 0.1; done
+    "$2" "${service}"
+    for _ in $(seq 100); do [ "$(/command/s6-svstat -o up "${service}" 2>/dev/null)" = false ] && break; sleep 0.1; done
+    sleep 0.3
+    /command/s6-svc -dx "${service}"
+    wait "${supervisor}"
+}
+requested_stop() { /command/s6-svc -d "$1"; }
+unrequested_term() { kill -TERM "$(/command/s6-svstat -o pid "$1")"; }
+on_its_own() { :; }
+
+supervised 'sleep 5' requested_stop
+contains "a requested stop says so, at info level" "${P}/run.out" $'INFO: \e[32mStopped before the start finished'
+lacks "and no hook is called failed" "${P}/run.out" "failed (exit status"
+lacks "and nothing is an error" "${P}/run.out" "ERROR"
+eq "and the placeholder is stopped" "$(tail -n1 "${P}/node.log")" "placeholder stopped"
+[ -e "${P}/console.env" ] && bad "and no console" || ok "and no console"
+
+supervised 'sleep 5' unrequested_term
+contains "a signal nobody requested is still a failed start" "${P}/run.out" "engine_auth failed (exit status "
+lacks "and is not called a stop" "${P}/run.out" "Stopped before the start finished"
+
+supervised 'return 3' on_its_own
+contains "a hook that fails under s6 is named with its status" "${P}/run.out" "engine_auth failed (exit status 3); the add-on does not start"
+lacks "and is not called a stop" "${P}/run.out" "Stopped before the start finished"
+
 if [ "${fails}" -ne 0 ]; then
     echo "${fails} failed"
     exit 1
