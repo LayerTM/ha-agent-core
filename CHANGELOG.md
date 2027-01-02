@@ -8,10 +8,15 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Security
 
-- The audit log now masks the whole of a typed secret whose value holds quotes of
-  its own, or that follows a comment or other text with a quote in it, and
-  secrets in argument lists and in name and value pairs. Where a command can be
-  read in more than one way, more is masked rather than less.
+- The audit log now hides everything that follows a word such as token, password
+  or secret in a command, unless the value is written in one of a few simple forms
+  whose end is certain; then only the value is hidden. In JSON arguments the
+  values beside a secret's name are hidden too.
+
+### Changed
+
+- When the masking or the length limit hides what a shell command did, its audit
+  line names the action before the command, as in `cmd: [light/turn_on] TOKEN***`.
 
 ## [0.18.1] - 2026-12-31
 

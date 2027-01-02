@@ -88,10 +88,79 @@ test('each form of a typed secret is masked', () => {
 });
 
 const masksAll = (forms) => {
-  const leaks = forms.filter((form) => /FAKEsecret/.test(maskSecrets(form)));
+  // Each form also with a value that holds no naming word of its own.
+  const neutral = forms.map((form) => form.replaceAll(SECRET, 'Zq9x'.repeat(5)));
+  const leaks = [...forms, ...neutral].filter((form) => /FAKEsecret|Zq9x/.test(maskSecrets(form)));
   assert.deepEqual(leaks, []);
   for (const form of forms) assert.match(maskSecrets(form), /\*\*\*/, form);
 };
+
+test('a naming word in a form with no certain end hides all that follows', () => {
+  const raw = String.raw;
+  masksAll(FORMS);
+  masksAll([
+    `python3 -c "import os; os.environ['TOKEN'] = '${SECRET}'"`,
+    `python3 -c "x = os.environ.get('TOKEN', '${SECRET}')"`,
+    `python3 -c "x = os.environ.get('TOKEN') or '${SECRET}'"`,
+    `python3 -c "h = {'Authorization': 'Bearer ' + '${SECRET}'}"`,
+    `python3 -c "h = {'Authorization': 'Bearer '+env['A']+'${SECRET}'}"`,
+    `python3 -c "h = {'password': 'a' '${SECRET}'}"`,
+    `python3 -c "token = f'''a ${SECRET}'''"`,
+    `php -r '$token = "${SECRET}";'`,
+    `token+=${SECRET}`, `token+="a ${SECRET}"`, `TOKEN=a;${SECRET}`, `X_TOKENS=(a b ${SECRET})`,
+    `read -r TOKEN <<< "${SECRET}"`, `read -r TOKEN <<EOF\n${SECRET}\nEOF`,
+    `"token" "${SECRET}"`, `set TOKEN ${SECRET}`, `x --token - ${SECRET}`, `x --token -- ${SECRET}`, `x --token\n${SECRET}`,
+    `git config user.password ${SECRET}`, `git config user.password "a ${SECRET}"`,
+    `cat > s.yaml <<E\npassword: >\n  ${SECRET}\nE`, `cat > s.yaml <<E\npassword: |\n  a\n  ${SECRET}\nE`,
+    `cat > s.yaml <<E\npassword: my pass ${SECRET}\nE`,
+    `jq --arg password "a b ${SECRET}" '.x=$password' f`, `jq '.password=$t' --arg t ${SECRET}`,
+    `printf 'password=%s' '${SECRET}'`, `echo 'token:' ${SECRET}`, `echo "Authorization: Bearer" ${SECRET}`,
+    `bash -c 'x --token $1' _ ${SECRET}`,
+    `<password>${SECRET}</password>`, `token%3D${SECRET}`, `token => ${SECRET}`, `TOKEN?=${SECRET}`,
+    `[ "$TOKEN" = "${SECRET}" ]`, `case "$TOKEN" in ${SECRET}) ;; esac`,
+    `echo \${TOKEN:-${SECRET}}`, `TOKEN=\${X:-${SECRET}}`, `TOKEN=a$((1)) ${SECRET}`,
+    `x input_text.wifi_password ${SECRET}`, `f("input_text.wifi_password", "${SECRET}")`,
+    `x value=${SECRET},entity_id=input_text.wifi_password`,
+    raw`curl -H X-Api-Key:\ ${SECRET} h`, raw`ssh h 'curl -H "Authorization: Bearer '"'"'a ${SECRET}'"'"'" h'`,
+    raw`curl -d "{\"new\":\"${SECRET}\",\"field\":\"password\"}" h`,
+    `curl -d '{"new":"${SECRET}","field":"password"}' h`,
+    `{"field":"password","new":"${SECRET}"}`, `{"field":"password","new":["${SECRET}"]}`,
+    `{"field":"password","entity_id":"${SECRET} a"}`, `{"a":["input_text.wifi_password","${SECRET}"]}`,
+    `bash -c "curl -u root --token ${SECRET} http://h:80/x"`, `bash -c 'curl -u root --token ${SECRET} http://h:80/x'`,
+    `bash -c "sort -u f --token ${SECRET}"; curl http://x`, `curl -u "a --token ${SECRET} b:c" h`,
+    `{"secret":"wifi_password","value":"${SECRET}"}`, `{"secret_type":"password","new":"${SECRET}"}`,
+    `{"secret_name":"wifi_password","value":"${SECRET}"}`, `{"token_id":"wifi_password","note":"${SECRET}"}`,
+    `curl -d '{"value":"${SECRET}"}' --entity=input_text.wifi_password h`,
+    `curl -d '{"value":"${SECRET}"}' http://h/x/input_text.wifi_password`,
+    `x //h:1433;password=p@${SECRET}`, `x "//h:1433;Password=p@ ${SECRET};a=b"`, `x //longhostname.example;pin=1@${SECRET}`,
+    `x https://u:${SECRET};token=a@h`, `{"u":"//h:1;password=p@${SECRET}"}`,
+    `x --no-token -u admin:${SECRET}`, `x --show-token -token ${SECRET}`, `x --authorization Bearer ${SECRET}`,
+    `x --show-token "--token" ${SECRET}`, `x --show-token --api_key ${SECRET}`, `x --show-token --oauth2-token ${SECRET}`,
+    `x --password-stdin -u a:${SECRET}`, `Authorization=Bearer ${SECRET}`, `authorization="Basic" ${SECRET}`, `x --token token ${SECRET}`,
+    `java -Dauth.token=${SECRET}:x y`, `java "-Dauth.token=${SECRET},url=http://x" y`, `x -u --token=${SECRET}:x`,
+    `java -Dauth.token=${SECRET}`, `x https://u:${SECRET}Token=7@h`, `x https://u:${SECRET}-password:x@h`, `x https://u:password=p@${SECRET}`,
+    `{"a":["-U","bob:${SECRET}"]}`, `{"a":["--USER","bob:${SECRET}"]}`, `x -U bob:${SECRET}`,
+    `{"data":"token: a b ${SECRET}"}`, `{"data":"TOKEN=a ${SECRET}"}`,
+  ]);
+});
+
+test('a secret that reads like a name is masked too', () => {
+  const secret = 'MyPassword1';
+  for (const form of [
+    `{"field":"password","new":"${secret}"}`, `{"new":"${secret}","field":"password"}`, `{"key":"${secret}","field":"password"}`, `{"key":"${secret}","type":"password"}`,
+    `{"args":["--token","${secret}"]}`, `{"password":"${secret}"}`, `x --token ${secret} y`, `x "--token=${secret}" y`,
+    `curl -d '{"field":"password","new":"${secret}"}' h`, `read -r TOKEN <<< ${secret}`,
+  ]) assert.doesNotMatch(maskSecrets(form), /MyPassword1/, form);
+  assert.equal(maskSecrets('{"field":"password","new":"hunter2"}'), '{"field":"password","new":"***"}');
+});
+
+test('a name that holds no value is readable', () => {
+  for (const line of [
+    'echo $SUPERVISOR_TOKEN', 'echo "${TOKEN}" | x y', 'tool --show-token --entity light.desk',
+    'hass-cli state get input_text.wifi_password; ls a', `python3 -c "print(os.environ['TOKEN'])"; ls`,
+    'docker exec -u root c ls', 'sort -u f | head; curl http://x',
+  ]) assert.equal(maskSecrets(line), line);
+});
 
 test('a quote escaped inside a value does not end it', () => {
   const raw = String.raw;
@@ -227,7 +296,6 @@ test('what stands beside a masked value stays readable', () => {
   const same = [
     `echo "it's on" && curl -d '{"entity_id":"light.desk","value":5}' ${url}`,
     `curl -d '{"name":"Desk","value":"on"}' ${url} # don't wait`,
-    `{"command":"light_token_ok; curl ${url} -u x"}`,
     '{"args":["--verbose","light.desk"],"name":"Desk","value":"on"}',
     '{"entity_id":["input_text.wifi_password","light.desk"]}',
     'tool --show-token --entity light.desk',
@@ -237,18 +305,26 @@ test('what stands beside a masked value stays readable', () => {
   ];
   for (const line of same) assert.equal(maskSecrets(line), line);
   for (const [line, masked] of [
-    [`# don't\ncurl -d 'password=my ${SECRET}' ${url}`, `# don't\ncurl -d 'password=***' ${url}`],
+    [`# don't\ncurl -d 'password=my ${SECRET}' ${url}`, `# don't\ncurl -d 'password***`],
+    [`{"command":"light_token_ok; curl ${url} -u x"}`, '{"command":"light_token_ok***"}'],
     [`curl -d '{"args":["--token","${SECRET}"],"a":1}' ${url}`, `curl -d '{"args":["--token","***"],"a":1}' ${url}`],
-    [`T="$(jq -r .a "/data/o")"; curl -H "Authorization: Bearer \${T}" ${url}`, `T="$(jq -r .a "/data/o")"; curl -H "Authorization: Bearer ***" ${url}`],
-    [`# don't\ncurl -H "Authorization: Bearer $T" ${url}`, `# don't\ncurl -H "Authorization: Bearer ***" ${url}`],
+    [`T="$(jq -r .a "/data/o")"; curl -H "Authorization: Bearer \${T}" ${url}`, `T="$(jq -r .a "/data/o")"; curl -H "Authorization***`],
+    [`# don't\ncurl -H "Authorization: Bearer $T" ${url}`, `# don't\ncurl -H "Authorization***`],
     [
       `python3 -c "post('${url}', headers={'Authorization': 'Bearer '+env['T']}, json={'entity_id':'light.desk'})"`,
-      `python3 -c "post('${url}', headers={'Authorization': '***']}, json={'entity_id':'light.desk'})"`,
+      `python3 -c "post('${url}', headers={'Authorization': '***'}, json={'entity_id':'light.desk'})"`,
     ],
     [`{"args":["-u","admin:${SECRET}","x"]}`, '{"args":["-u","admin:***","x"]}'],
     [`{"name":"token","value":"${SECRET}","entity_id":"light.desk"}`, '{"name":"token","value":"***","entity_id":"light.desk"}'],
-    [`curl -d "{\\"password\\":\\"a\\\\\\"b\\",\\"a\\":1}" ${url}`, `curl -d "{\\"password\\":\\"***\\",\\"a\\":1}" ${url}`],
+    [`curl -d "{\\"password\\":\\"a\\\\\\"b\\",\\"a\\":1}" ${url}`, `curl -d "{\\"password***`],
   ]) assert.equal(maskSecrets(line), masked);
+});
+
+test('JSON nested too deep to be walked is hidden whole', () => {
+  const deep = `${'['.repeat(100000)}{"new":"${SECRET}","field":"password"}${']'.repeat(100000)}`;
+  assert.equal(maskSecrets(deep), '***');
+  assert.equal(maskSecrets(JSON.stringify({ note: deep, name: 'desk' })), '{"note":"***","name":"desk"}');
+  assert.equal(maskSecrets(`curl -d '${deep}' http://h/light`), "curl -d '***' http://h/light");
 });
 
 test('a long name in JSON arguments costs no more than its length', () => {
@@ -262,6 +338,11 @@ test('a long name in JSON arguments costs no more than its length', () => {
 
 test('ambiguous quoting is masked in linear time', () => {
   const started = Date.now();
+  for (const part of ['$TOKEN ', '${TOKEN} ', '-u a ', '-u a: ', '$token"\'} ', "'token':'a',", 'token=a,entity_id=', "'{\"token\":1}' "]) {
+    for (const start of ['', '"', "'", '\'{"a" ', 'name=token ', '"token: ']) {
+      for (const end of ['', '" :']) maskSecrets(`${start}${part.repeat(200000 / part.length)}${end}`);
+    }
+  }
   for (const part of ['token=', 'token=$(', 'token="$(', '"${', 'token=`', '-u "$(', "'token':'\\'a", '"token","', 'token=\\"a\\\\\\"', 'token: \'" ', "$'token=", '"-u" "', 'value=', '# ', '-u "a:', '\\', 'token=[', 'token=[\\']) {
     for (const end of ['', "'", '" x']) maskSecrets(`name=token # don't "say"\n${part.repeat(200000 / part.length)}${end}`);
   }
@@ -306,6 +387,41 @@ test('a long run of word characters is masked in linear time', () => {
   const started = Date.now();
   maskSecrets(`${'a'.repeat(200000)} ${'token'.repeat(20000)}`);
   assert.ok(Date.now() - started < 2000);
+});
+
+// What was done stays in the record when the command that did it is hidden.
+test('cc-hook-audit names an action that masking or the cut hides', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'core-action-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const hook = path.resolve(__dirname, '../../rootfs/usr/local/bin/cc-hook-audit');
+  const api = 'http://x/api/services';
+  for (const [command, want] of [
+    [`TOKEN=$(cat /x); curl ${api}/light/turn_on`, 'cmd: [light/turn_on] TOKEN***'],
+    [
+      `TOKEN=$(cat /x); hass-cli -o json service call light.turn_off; ha  core  restart; ha backups new; curl ${api}/light/turn_off`,
+      'cmd: [light/turn_off, ha core restart, ha backups] TOKEN***',
+    ],
+    [
+      'TOKEN=$(cat /x)\nhass-cli service call light.turn_on\nhass-cli service call lock.unlock',
+      'cmd: [light/turn_on, lock/unlock] TOKEN***',
+    ],
+    ['ha core check\nhass-cli service call light.turn_on\nls', 'cmd: ha core check hass-cli service call light.turn_on ls'],
+    [`TOKEN=$(cat /x) curl "${api}/$d/$s"`, 'cmd: [service call] TOKEN***'],
+    [`TOKEN=$(cat /x) curl ${api}/light/${SECRET}`, 'cmd: [service call] TOKEN***'],
+    [`curl "${api}/$d/$s"; TOKEN=$(cat /x) curl "${api}/$d/$s"`, `cmd: [service call] curl "${api}/$d/$s"; TOKEN***`],
+    [`TOKEN=$(cat /x); curl ${api}/light/turn_on; curl "${api}/$d/$s"`, 'cmd: [light/turn_on, service call] TOKEN***'],
+    [`x --token ${SECRET}; curl ${api}/light/turn_on`, `cmd: x --token ***; curl ${api}/light/turn_on`],
+    [`: ${'p'.repeat(400)}; ha core stop`, `cmd: [ha core stop] : ${'p'.repeat(298)}`],
+  ]) {
+    const log = path.join(dir, 'claude-audit.log');
+    fs.rmSync(log, { force: true });
+    const r = spawnSync('bash', [hook], {
+      input: JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash', tool_input: { command } }),
+      env: { ...process.env, CC_AUDIT_DATA_DIR: dir }, encoding: 'utf8',
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.readFileSync(log, 'utf8').slice(21).trimEnd(), want);
+  }
 });
 
 // The hook masks before it cuts, so a secret lying across the 300-character cut

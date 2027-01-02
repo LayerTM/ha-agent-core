@@ -56,6 +56,22 @@ source "${BASH_SOURCE[0]%/*}/../lib/audit-time.sh"
 # shellcheck source-path=SCRIPTDIR source=../lib/audit-mask.sh
 source "${BASH_SOURCE[0]%/*}/../lib/audit-mask.sh"
 
+# What makes a command one that acts on Home Assistant.
+acts='/api/services/[^[:space:]/]+/[^[:space:]/]+|\bhass-cli\b[^|;&]*[[:space:]]service[[:space:]]+call\b([[:space:]]+[^[:space:]|;&]+)?|ha[[:space:]]+core[[:space:]]+(restart|stop|start|update|reload|rebuild)|ha[[:space:]]+backups|\bha-backup\b'
+
+# The actions in a command, one a line: `light/turn_on`, `ha core restart`, or
+# `service call` when the service is not spelled out, such as $service. Only
+# [a-z0-9_] names and the fixed words here are returned, so no line can carry a
+# secret typed in the command.
+actions() {
+    local name='[a-z0-9_]{1,64}' rest='([^A-Za-z0-9_%.$-].*)?$'
+    grep -oE "${acts}" | sed -nE \
+        -e "s#^/api/services/(${name}/${name})${rest}#\1#p;t" \
+        -e "s#^hass-cli.*[[:space:]]call[[:space:]]+(${name})\.(${name})${rest}#\1/\2#p;t" \
+        -e 's#^(/api/services|hass-cli).*#service call#p;t' \
+        -e 's#[[:space:]]+# #g;p'
+}
+
 # Same override convention as cc-alerts and cc-monitor, so the read/write split
 # below can be exercised by a test without a container.
 DATA_DIR="${CC_AUDIT_DATA_DIR:-/data}"
@@ -102,9 +118,20 @@ case "${tool}" in
         # Continued lines are joined first, as the shell joins them, so what is matched, masked and written
         # is the command as the shell runs it. The other line ends stay until it is masked: a comment ends there.
         cmd="${cmd//\\$'\n'/}"; flat="${cmd//$'\n'/ }"
-        if grep -qE '/api/services/[^[:space:]/]+/[^[:space:]/]+|\bhass-cli\b[^|;&]*[[:space:]]service[[:space:]]+call\b|ha[[:space:]]+core[[:space:]]+(restart|stop|start|update|reload|rebuild)|ha[[:space:]]+backups|\bha-backup\b' <<< "${flat}"; then
+        if grep -qE "${acts}" <<< "${flat}"; then
             masked="$(printf '%s' "${cmd}" | mask_secrets)"
-            line="${ts}  cmd${outcome}: $(printf '%s' "${masked//$'\n'/ }" | head -c 300)"
+            shown="$(printf '%s' "${masked}" | head -c 300)"
+            # Masking hides what follows a secret, and the cut what follows 300
+            # bytes: an action no longer seen in the command is named before it.
+            # Read line by line, as each line is a command of its own.
+            did="$(actions <<< "${cmd}")"
+            if [ "${did}" = "$(actions <<< "${shown}")" ]; then
+                did=""
+                grep -qE "${acts}" <<< "${shown//$'\n'/ }" || did="service call"
+            else
+                did="$(awk '!seen[$0]++ { printf "%s%s", sep, $0; sep = ", " }' <<< "${did}" | head -c 200)"
+            fi
+            line="${ts}  cmd${outcome}: ${did:+[${did}] }${shown//$'\n'/ }"
         fi
         ;;
     Edit|Write|MultiEdit|NotebookEdit)
