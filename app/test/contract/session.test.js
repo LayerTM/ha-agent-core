@@ -131,6 +131,28 @@ test('a session is opened for the cameras of its reads, and serves no read with 
   }
 });
 
+test('one warm session serves every area, and each turn is told its own and no other', async () => {
+  const pool = newPool();
+  await read(pool, { area: 'Kitchen' });
+  assert.equal(await ready(pool), true);
+  const turn = async (step, opts) => {
+    state.turnTapes.push([{ echo: step }]);
+    const outcome = await read(pool, opts);
+    assert.equal(outcome.warm, true, JSON.stringify(opts));
+    assert.equal(await ready(pool), true);
+    return outcome.text;
+  };
+  const first = await turn('stdin', { area: 'Bedroom' });
+  assert.match(first, /"Bedroom"/);
+  assert.doesNotMatch(first, /Kitchen/);
+  const second = await turn('stdin', { area: 'Porch' });
+  assert.match(second, /"Porch"/);
+  assert.doesNotMatch(second, /Kitchen|Bedroom/);
+  assert.equal(await turn('memory', { area: 'Office' }), '', 'the session remembers no earlier area');
+  assert.equal(await turn('stdin', {}), `hello ${runs}`, 'a turn without one is the prompt alone');
+  assert.equal(state.sessionLaunches.length, 1, 'one session served them all');
+});
+
 test('a warm session runs in the home the adapter declared for it', async () => {
   state.launchHome = (runDir) => {
     const home = path.join(runDir, 'home');

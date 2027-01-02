@@ -196,6 +196,7 @@ test('a web read carries nothing of the home and is never a write', async () => 
     [{ prompt: 'x', web: 'yes' }, 400, 'invalid_field', 'web'],
     [{ mode: 'write', web: true, intents: [{ intent: 'HassTurnOn', targets: ['light.a'] }] }, 400, 'mode_mismatch', 'web'],
     [{ prompt: 'x', web: true, memory: [] }, 400, 'mode_mismatch', 'memory'],
+    [{ prompt: 'x', web: true, area: 'Kitchen' }, 400, 'mode_mismatch', 'area'],
     [{ prompt: 'x', web: true, edit_automation: { alias: 'a' } }, 400, 'mode_mismatch', 'edit_automation'],
     [{ prompt: 'x', web: true, image_entity: 'camera.door' }, 400, 'mode_mismatch', 'image_entity'],
   ];
@@ -294,12 +295,13 @@ test('a web run\'s spec has no Home Assistant tool, a text-only schema, and its 
     haTools: ['ha.GetLiveContext', 'ha.HassTurnOn'],
     history: [{ role: 'user', content: 'before' }, { role: 'assistant', content: 'secret state' }],
     memory: [{ id: 'a1', text: 'The alarm code is in the drawer.' }],
+    area: 'Kitchen',
     imagePath: path.join(TMP, 'snap.jpg'),
     editAutomation: { alias: 'x' },
     language: 'uk',
   });
   assert.equal(outcome.status, 'ok');
-  assert.equal(outcome.text, 'news?', 'no facts, history or camera note on the input');
+  assert.equal(outcome.text, 'news?', 'no facts, area, history or camera note on the input');
   const spec = lastSpec();
   assert.deepEqual(spec.haAllowed, []);
   assert.deepEqual(spec.haDisallowed, []);
