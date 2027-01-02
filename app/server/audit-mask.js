@@ -15,7 +15,16 @@
 // The limit: a secret is known by the name or the shape around it. One passed with
 // neither, such as a bare positional argument, is logged as typed.
 
-const WORDS = 'token|passwd|password|secret|api[_-]?key|authorization|bearer';
+// The id of a key or credential is no secret.
+const NOT_ID = '(?!s?[_-]?id(?![a-z]))';
+const KEYS = 'private|access|encryption|network|signing|shared|master|auth|legacy|access_control|authenticated';
+// Short words that stand inside others (bypass), so only a whole part of a name
+// counts. Two of them alone are also a command or a result.
+const SHORT = '(?:pass|pwd|psk)';
+const ALONE = '(?:pass|pwd)';
+const WORDS = 'token|passwd|password|passphrase|secret|api[_-]?key|authorization|bearer'
+  + `|credential${NOT_ID}|(?:${KEYS})[_-]?key${NOT_ID}`
+  + String.raw`|(?:(?<![a-z0-9])|(?<=\\[nrt]))${SHORT}(?![a-z]|[_-]through)`;
 // The keys of an alarm or lock code (not `code_slot`, which is a position).
 const CODE = '(?:user_?code|pin_?code|passcode|code|pin)';
 // The field that holds what a name beside it stands for.
@@ -26,14 +35,20 @@ const ID = /^[a-z0-9_]+(?:\.[a-z0-9_]+)?$/;
 
 const START = String.raw`(?:(?<![\w-])|(?<=\\[nrt]))`;
 const KEY_END = String.raw`(?=[\\"'\]]*\s*(?:\+?[:=]|%3[ad]|>)|\\*["']\s*,)`;
+// A short word alone names a secret only where it is clearly a name: not `pwd > file`.
+const SHORT_ALONE = String.raw`${ALONE}(?![\w-])`;
+const SHORT_NAME = String.raw`(?<=--arg |[\w-]\.)${SHORT_ALONE}|${SHORT_ALONE}`
+  + String.raw`(?=[\\"'\]]*\s*(?:\+?[:=]|%3[ad]|<<)|(?<=<${ALONE})>|(?<!pwd)\\*["']\s*,)`;
 // Each word is looked through once, from its start.
-const NAMES = String.raw`${START}(?:(?=[\w-]*?(?:${WORDS}))[\w-]+|--?${CODE}(?![\w-])|${CODE}(?![\w-])${KEY_END}`;
+const NAMES = String.raw`${START}(?:(?!${SHORT_ALONE})(?=[\w-]*?(?:${WORDS}))[\w-]+|${SHORT_NAME}`
+  + String.raw`|--?${CODE}(?![\w-])|${CODE}(?![\w-])${KEY_END}`;
 const USER = String.raw`|(?<user>-[A-Za-z]{0,8}?u|--user(?![\w-])))`;
 const MARKER = new RegExp(NAMES + USER, 'gi');
 // The same where the text gives a secret's name as a value.
 const MARKER_LABELLED = new RegExp(String.raw`${NAMES}|(?:${VALUE})(?![\w-])${KEY_END}${USER}`, 'gi');
 const LABEL = new RegExp(
-  String.raw`(?:[:=,[/]\s*|\s-\s+)(?:\\*["'])?(?:[\w.-]*(?:${WORDS})[\w.-]*|${CODE})(?![\w.-])`, 'i',
+  String.raw`(?:[:=,[/]\s*|\s-\s+)(?:\\*["'])?(?!${ALONE}(?![\w.-]))(?:[\w.-]*(?:${WORDS})[\w.-]*|${CODE})(?![\w.-])`
+  + String.raw`|(?:name|key|id|field|entity)\\*["']?\s*[:=]\s*(?:\\*["'])?${ALONE}(?![\w.-])`, 'i',
 );
 
 // What a value of certain length is made of. No quote, backslash or substitution;
@@ -120,6 +135,8 @@ function shellState(text, shell) {
 function holdsNothing(text, { start, end }, quote) {
   if (after(NOTHING, text, end) >= 0) return true;
   const before = text.slice(Math.max(0, start - 32), start);
+  // The shell's own variable: the working directory.
+  if (text.slice(start, end) === 'PWD' && /\$\{?$/.test(before)) return true;
   if (before.endsWith('$')) return after(REFERRED, text, end) >= 0;
   if (before.endsWith('${')) return after(REFERRED_BRACES, text, end) >= 0;
   if (ENVIRONMENT_BEFORE.test(before)) return after(REFERRED_ENVIRONMENT, text, end) >= 0;
@@ -247,7 +264,7 @@ const isName = (value) => typeof value === 'string' && /^[\w.-]+[:=]?$/.test(val
 const ENTITY = new RegExp(String.raw`^${DOMAINS}\.[a-z0-9_]+$`);
 // Whether `before` names what the list element after it holds. In a list of entity
 // ids it does not.
-const namesNext = (before, next) => (isName(before) && !(ENTITY.test(before) && /^[a-z_]+\.[a-z0-9_]+$/.test(next)))
+const namesNext = (before, next) => (isName(before) && !/^pwd$/i.test(before) && !(ENTITY.test(before) && /^[a-z_]+\.[a-z0-9_]+$/.test(next)))
   || (typeof before === 'string' && /\bbearer$/i.test(before));
 const isUserFlag = (value) => typeof value === 'string' && /^(?:-[a-z]{0,8}?u|--user)$/i.test(value);
 const typed = (value) => value !== null && typeof value !== 'boolean';
@@ -257,9 +274,12 @@ const isSafe = (key, value) => SAFE_FIELD.test(key) && [value].flat().every((id)
 // as `secret_name` does.
 const NAME_FIELD = /(?:name|key|id|field|entity)$/i;
 const mayName = (key) => !SENSITIVE_FIELD.test(key) || NAME_FIELD.test(key);
+// A short word alone is a name only in such a field: `"result": "pass"` is not one.
+const ALONE_VALUE = new RegExp(`^${ALONE}$`, 'i');
+const isNameIn = (key, value) => isName(value) && (!ALONE_VALUE.test(value) || NAME_FIELD.test(key));
 // Whether any string in `value` is a secret's name.
-const namesSecret = (value) => (value !== null && typeof value === 'object'
-  ? Object.values(value).some(namesSecret) : isName(value));
+const namesSecret = (value, key = '') => (value !== null && typeof value === 'object'
+  ? Object.entries(value).some(([inner, field]) => namesSecret(field, inner)) : isNameIn(key, value));
 
 // `named`: the arguments name a secret, so each `value` in them may be one.
 function maskValue(value, named) {
@@ -279,7 +299,7 @@ function maskValue(value, named) {
   const entries = Object.entries(value);
   // `"field": "password"` names what the strings beside it hold. The name itself
   // stays when it is the only one: a second may be a password like "MyPassword1".
-  const names = entries.filter(([key, field]) => mayName(key) && isName(field));
+  const names = entries.filter(([key, field]) => mayName(key) && isNameIn(key, field));
   const only = names.filter(([key]) => !VALUE_FIELD.test(key));
   const isTheName = (key) => only.length === 1 && only[0][0] === key && NAME_FIELD.test(key);
   return Object.fromEntries(entries.map(([key, field]) => {

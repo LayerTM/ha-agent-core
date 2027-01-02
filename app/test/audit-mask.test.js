@@ -154,6 +154,47 @@ test('a secret that reads like a name is masked too', () => {
   assert.equal(maskSecrets('{"field":"password","new":"hunter2"}'), '{"field":"password","new":"***"}');
 });
 
+// Names of more than one word, and the short ones as a whole part of a name.
+const NAMES = [
+  'passphrase', 'key_passphrase', 'credential', 'aws-credentials', 'private_key', 'privateKey', 'ssh-private-key',
+  'aws_access_key', 'accessKey', 'encryption_key', 'network_key', 'signing-key', 'pre_shared_key', 'master_key',
+  'ts_authkey', 's0_legacy_key', 's2_access_control_key', 's2_unauthenticated_key',
+  'pass', 'DB_PASS', 'MQTT_PASS', 'PASS1', 'DB_PASS_OLD', 'pwd', 'DB_PWD', 'user-pwd', 'psk', 'noise_psk',
+];
+
+test('each naming word is known in a command, as a flag and as a JSON key', () => {
+  for (const name of NAMES.flatMap((known) => [known, known.toUpperCase()])) {
+    masksAll([
+      `${name}=${SECRET} tool`, `export ${name}="a ${SECRET}"`, `curl -d '${name}=${SECRET}&a=1' x`, `curl "http://x/y?${name}=${SECRET}"`,
+      `printf 'a=1\\n${name}=${SECRET}' > f`, `cat > f <<E\n${name}: ${SECRET}\nE`, `read -r ${name} <<< ${SECRET}`,
+      `<${name}>${SECRET}</${name}>`, `jq --arg ${name} ${SECRET} . f`, `f("${name.replace(/pwd$/i, 'pass')}", "${SECRET}")`,
+      `tool --${name} ${SECRET}`, `tool --${name}=${SECRET}`, `tool -${name} "a ${SECRET}"`, `{"args":["--${name}","${SECRET}"]}`,
+      `{"${name}":"${SECRET}"}`, `{"data":{"${name}":["${SECRET}"]}}`, `curl -d '{"${name}":"${SECRET}"}' x`,
+      `curl -d "{\\"${name}\\": \\"${SECRET}\\"}" x`, `{"name":"${name}","value":"${SECRET}"}`, `x({name: '${name}', value: '${SECRET}'})`,
+    ]);
+    assert.equal(maskSecrets(`tool --${name} ${SECRET} light.desk`), `tool --${name} *** light.desk`);
+  }
+  masksAll([
+    `nmcli c modify w wifi-sec.psk ${SECRET}`, `git config sendemail.pass ${SECRET}`, `git config x.pwd "a ${SECRET}"`, `set psk ${SECRET}`,
+    `openssl rsa -passin pass:${SECRET}`, `openssl enc -pass pass:${SECRET} -in f`, `x "Server=h;Uid=a;Pwd=${SECRET}"`, `php -r '$pwd = "${SECRET}";'`,
+  ]);
+});
+
+test('a word that only contains a short name, and pwd as a command, are readable', () => {
+  for (const line of [
+    'cd $(pwd) && ls', 'pwd && ls', 'pwd; ls', 'pwd > /data/where; ls', 'pwd | tee f', '/bin/pwd -P; ls', 'echo "$(pwd)": here', 'x --dir "$(pwd)" y',
+    'echo $PWD; ls', 'docker run -v $PWD:/app x', 'docker run -v "$PWD":/app x', 'docker run -v ${PWD}:/app x',
+    'echo ${PWD##*/} x', 'echo ${PWD:-/x} y', '[ "$PWD" = "/config" ] && ls', 'cd $OLDPWD; ls',
+    'tool --pass-through on', 'tool --no-pass-through --x', 'pass_through=1 tool', 'tool --passthrough on', 'tool --bypass on',
+    'bypass=1 x', 'compass: north', 'passive=true x', 'tool --passive yes', '-passlogfile f x', 'hass-cli state get switch.bypass; ls',
+    'echo pass && ls', `python3 -c "try: x\nexcept: pass\nvalue = 3"`,
+    'aws_access_key_id=abc x', 'key_id=5 x', 'entity_id=light.desk x', 'device_id=abc x', 'tool --credential-id 5 x',
+    '{"bypass":"on","compass":"north","passive":"yes","pass_through":"on"}',
+    '{"entity_id":"switch.bypass","device_id":"abc","key_id":"5","access_key_id":"abc","credential_id":"5"}',
+    '{"command":"pwd","description":"where am I"}', '{"commands":["pwd","ls"]}', '{"result":"pass","value":5}', '{"command":"cd $(pwd) && ls"}',
+  ]) assert.equal(maskSecrets(line), line);
+});
+
 test('a name that holds no value is readable', () => {
   for (const line of [
     'echo $SUPERVISOR_TOKEN', 'echo "${TOKEN}" | x y', 'tool --show-token --entity light.desk',
@@ -343,7 +384,7 @@ test('ambiguous quoting is masked in linear time', () => {
       for (const end of ['', '" :']) maskSecrets(`${start}${part.repeat(200000 / part.length)}${end}`);
     }
   }
-  for (const part of ['token=', 'token=$(', 'token="$(', '"${', 'token=`', '-u "$(', "'token':'\\'a", '"token","', 'token=\\"a\\\\\\"', 'token: \'" ', "$'token=", '"-u" "', 'value=', '# ', '-u "a:', '\\', 'token=[', 'token=[\\']) {
+  for (const part of ['token=', 'token=$(', 'token="$(', '"${', 'token=`', '-u "$(', "'token':'\\'a", '"token","', 'token=\\"a\\\\\\"', 'token: \'" ', "$'token=", '"-u" "', 'value=', '# ', '-u "a:', '\\', 'token=[', 'token=[\\', 'pass', 'pass_', 'pwd ', 'pwd=', '$PWD:', '--pass ', 'access_control_', 'credentials_id', '--arg ', 'name="pass" ']) {
     for (const end of ['', "'", '" x']) maskSecrets(`name=token # don't "say"\n${part.repeat(200000 / part.length)}${end}`);
   }
   for (const start of ['token=[', 'token={"', '"token": \\"', 'token=']) {
