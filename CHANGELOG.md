@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+
+- The audit log now hides everything that follows a word such as token, password,
+  passphrase, credential, private key, `DB_PASS` or `dbPass` in a command, unless the
+  value is written in one of a few simple forms whose end is certain; then only the
+  value is hidden. In JSON arguments the values beside a secret's name are hidden
+  too.
+
+### Changed
+
+- When the masking or the length limit hides what a shell command did, its audit
+  line names the action before the command, as in `cmd: [light/turn_on] TOKEN***`.
+
 ## [0.18.1] - 2026-12-31
 
 ### Security

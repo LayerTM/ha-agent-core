@@ -437,11 +437,26 @@ call`.
 
 **Secrets in the record.** The hook and the relay mask typed secrets before a
 command or a tool's arguments are cut to length and written
-(`app/server/audit-mask.js`): an `Authorization` or `Bearer` value, a key, flag
-or parameter named like a token, password, secret or API key, a `code` or `pin`
-key, credentials in a URL, and a JWT. A secret passed with none of these, such
-as a bare positional argument, is not recognised. The log is readable by the
-add-on's own user only.
+(`app/server/audit-mask.js`). A secret is known by a word that names it: a token,
+password, passphrase, secret, credential, `Authorization` or `Bearer`; an API,
+private, access, encryption, network, signing, shared, master or auth key, or a
+Z-Wave security key; a name, or a part of one, that ends in `pass`, `pwd` or `psk`,
+such as `DB_PASS`, `SSHPASS` or `dbPass`; a `code` or `pin` key; or
+`-u name:password`. Ordinary words such as `bypass`, the command `pwd`, `$PWD`,
+`OLDPWD` and the id of a key are not such names. In a command, everything after
+such a word is hidden, with two exceptions. A value in a simple form whose end is certain, such as
+`--token abc`, `TOKEN="abc"` or a quoted header, is hidden alone, as long as the
+text before it is plain too. A name that holds no value stays readable: a
+reference such as `$SUPERVISOR_TOKEN`, a flag directly before another flag, an
+entity id. JSON arguments are masked by their structure: what such a key holds,
+the list element after such a name, and the fields beside it, apart from ids,
+domain and service. Credentials in a URL and a JWT are masked wherever they stand.
+A secret with none of these, such as a bare positional argument, is not
+recognised. The log is readable by the add-on's own user only.
+
+When masking or the length limit hides what a command did, the line names it
+before the command: `cmd: [light/turn_on] TOKEN***`, or `[service call]` when the
+command does not spell the service out.
 
 **The safety backup.** `rootfs/usr/local/bin/cc-hook-backup` backs Home
 Assistant up before a risky change, at most once in ten minutes, and counts only
