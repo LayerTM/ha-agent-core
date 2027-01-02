@@ -270,10 +270,11 @@ const isUserFlag = (value) => typeof value === 'string' && /^(?:-[a-z]{0,8}?u|--
 const typed = (value) => value !== null && typeof value !== 'boolean';
 const isSafe = (key, value) => SAFE_FIELD.test(key) && [value].flat().every((id) => typeof id === 'number' || ID.test(id));
 
-// What the key of a secret holds is the secret, not a name, unless the key says so,
-// as `secret_name` does.
+// What the key of a secret holds is the secret, not a name, unless the key goes on
+// after the word, as `secret_name` and `credential_type` do.
+const ENDS_WITH_WORD = new RegExp(`(?:${WORDS})s?$|^${CODE}$`, 'i');
 const NAME_FIELD = /(?:name|key|id|field|entity)$/i;
-const mayName = (key) => !SENSITIVE_FIELD.test(key) || NAME_FIELD.test(key);
+const mayName = (key) => !ENDS_WITH_WORD.test(key) || NAME_FIELD.test(key);
 // A short word alone is a name only in such a field: `"result": "pass"` is not one.
 const ALONE_VALUE = new RegExp(`^${ALONE}$`, 'i');
 const isNameIn = (key, value) => isName(value) && (!ALONE_VALUE.test(value) || NAME_FIELD.test(key));

@@ -130,6 +130,7 @@ test('a naming word in a form with no certain end hides all that follows', () =>
     `bash -c "sort -u f --token ${SECRET}"; curl http://x`, `curl -u "a --token ${SECRET} b:c" h`,
     `{"secret":"wifi_password","value":"${SECRET}"}`, `{"secret_type":"password","new":"${SECRET}"}`,
     `{"secret_name":"wifi_password","value":"${SECRET}"}`, `{"token_id":"wifi_password","note":"${SECRET}"}`,
+    `{"credential_type":"password","data":"${SECRET}"}`, `{"pass_type":"password","data":"${SECRET}"}`, `{"private_key_label":"password","data":"${SECRET}"}`,
     `curl -d '{"value":"${SECRET}"}' --entity=input_text.wifi_password h`,
     `curl -d '{"value":"${SECRET}"}' http://h/x/input_text.wifi_password`,
     `x //h:1433;password=p@${SECRET}`, `x "//h:1433;Password=p@ ${SECRET};a=b"`, `x //longhostname.example;pin=1@${SECRET}`,
