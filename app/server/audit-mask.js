@@ -18,13 +18,16 @@
 // The id of a key or credential is no secret.
 const NOT_ID = '(?!s?[_-]?id(?![a-z]))';
 const KEYS = 'private|access|encryption|network|signing|shared|master|auth|legacy|access_control|authenticated';
-// Short words that stand inside others (bypass), so only a whole part of a name
-// counts. Two of them alone are also a command or a result.
-const SHORT = '(?:pass|pwd|psk)';
+// Words that end in `pass` and name no secret. One missing here only hides more.
+const NOT_PASS = 'by|com|encom|gyrocom|sur|tres|over|under|low|high|band|multi';
+const PART = String.raw`(?:(?<![a-z])|(?<=\\[nrt]))`;
+// Short words that end a name (dbpass). Two of them alone are also a command or a
+// result.
+const SHORT = `(?:(?<!${PART}(?:${NOT_PASS}))pass|pwd|psk)`;
 const ALONE = '(?:pass|pwd)';
 const WORDS = 'token|passwd|password|passphrase|secret|api[_-]?key|authorization|bearer'
   + `|credential${NOT_ID}|(?:${KEYS})[_-]?key${NOT_ID}`
-  + String.raw`|(?:(?<![a-z0-9])|(?<=\\[nrt]))${SHORT}(?![a-z]|[_-]through)`;
+  + `|${SHORT}(?![a-z]|[_-]through)`;
 // The keys of an alarm or lock code (not `code_slot`, which is a position).
 const CODE = '(?:user_?code|pin_?code|passcode|code|pin)';
 // The field that holds what a name beside it stands for.
@@ -135,8 +138,10 @@ function shellState(text, shell) {
 function holdsNothing(text, { start, end }, quote) {
   if (after(NOTHING, text, end) >= 0) return true;
   const before = text.slice(Math.max(0, start - 32), start);
-  // The shell's own variable: the working directory.
-  if (text.slice(start, end) === 'PWD' && /\$\{?$/.test(before)) return true;
+  // The shell's own variables: the working directory, and the one before it.
+  const name = text.slice(start, end);
+  if (name === 'OLDPWD') return true;
+  if (name === 'PWD' && /\$\{?$/.test(before)) return true;
   if (before.endsWith('$')) return after(REFERRED, text, end) >= 0;
   if (before.endsWith('${')) return after(REFERRED_BRACES, text, end) >= 0;
   if (ENVIRONMENT_BEFORE.test(before)) return after(REFERRED_ENVIRONMENT, text, end) >= 0;

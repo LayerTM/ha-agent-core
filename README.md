@@ -440,11 +440,11 @@ command or a tool's arguments are cut to length and written
 (`app/server/audit-mask.js`). A secret is known by a word that names it: a token,
 password, passphrase, secret, credential, `Authorization` or `Bearer`; an API,
 private, access, encryption, network, signing, shared, master or auth key, or a
-Z-Wave security key; `pass`, `pwd` or `psk` as a whole part of a name, such as
-`DB_PASS`; a `code` or `pin` key; or `-u name:password`. Words that only contain
-one, such as `bypass`, `dbpass` or `dbPass`, the command `pwd`, `$PWD` and the id
-of a key are not such names. In a command, everything after such a word is hidden,
-with two exceptions. A value in a simple form whose end is certain, such as
+Z-Wave security key; a name, or a part of one, that ends in `pass`, `pwd` or `psk`,
+such as `DB_PASS`, `SSHPASS` or `dbPass`; a `code` or `pin` key; or
+`-u name:password`. Ordinary words such as `bypass`, the command `pwd`, `$PWD`,
+`OLDPWD` and the id of a key are not such names. In a command, everything after
+such a word is hidden, with two exceptions. A value in a simple form whose end is certain, such as
 `--token abc`, `TOKEN="abc"` or a quoted header, is hidden alone, as long as the
 text before it is plain too. A name that holds no value stays readable: a
 reference such as `$SUPERVISOR_TOKEN`, a flag directly before another flag, an

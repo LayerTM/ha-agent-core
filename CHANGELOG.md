@@ -9,8 +9,8 @@ uses [Semantic Versioning](https://semver.org/).
 ### Security
 
 - The audit log now hides everything that follows a word such as token, password,
-  passphrase, credential, private key or `DB_PASS` in a command, unless the value
-  is written in one of a few simple forms whose end is certain; then only the
+  passphrase, credential, private key, `DB_PASS` or `dbPass` in a command, unless the
+  value is written in one of a few simple forms whose end is certain; then only the
   value is hidden. In JSON arguments the values beside a secret's name are hidden
   too.
 

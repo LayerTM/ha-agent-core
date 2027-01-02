@@ -155,12 +155,13 @@ test('a secret that reads like a name is masked too', () => {
   assert.equal(maskSecrets('{"field":"password","new":"hunter2"}'), '{"field":"password","new":"***"}');
 });
 
-// Names of more than one word, and the short ones as a whole part of a name.
+// Names of more than one word, and those that end in a short one.
 const NAMES = [
   'passphrase', 'key_passphrase', 'credential', 'aws-credentials', 'private_key', 'privateKey', 'ssh-private-key',
   'aws_access_key', 'accessKey', 'encryption_key', 'network_key', 'signing-key', 'pre_shared_key', 'master_key',
   'ts_authkey', 's0_legacy_key', 's2_access_control_key', 's2_unauthenticated_key',
   'pass', 'DB_PASS', 'MQTT_PASS', 'PASS1', 'DB_PASS_OLD', 'pwd', 'DB_PWD', 'user-pwd', 'psk', 'noise_psk',
+  'SSHPASS', 'dbpass', 'smtppass', 'dbPass', 'mqttPass', 'wifiPwd', 'wifiPsk', 'lobbypass',
 ];
 
 test('each naming word is known in a command, as a flag and as a JSON key', () => {
@@ -176,12 +177,14 @@ test('each naming word is known in a command, as a flag and as a JSON key', () =
     assert.equal(maskSecrets(`tool --${name} ${SECRET} light.desk`), `tool --${name} *** light.desk`);
   }
   masksAll([
+    // Only the shell's own OLDPWD is no secret.
+    `{"oldPwd":"${SECRET}"}`, `oldpwd=${SECRET} x`, `sshpass -p ${SECRET} ssh h`,
     `nmcli c modify w wifi-sec.psk ${SECRET}`, `git config sendemail.pass ${SECRET}`, `git config x.pwd "a ${SECRET}"`, `set psk ${SECRET}`,
     `openssl rsa -passin pass:${SECRET}`, `openssl enc -pass pass:${SECRET} -in f`, `x "Server=h;Uid=a;Pwd=${SECRET}"`, `php -r '$pwd = "${SECRET}";'`,
   ]);
 });
 
-test('a word that only contains a short name, and pwd as a command, are readable', () => {
+test('a word that ends in a short name but names no secret, and pwd as a command, are readable', () => {
   for (const line of [
     'cd $(pwd) && ls', 'pwd && ls', 'pwd; ls', 'pwd > /data/where; ls', 'pwd | tee f', '/bin/pwd -P; ls', 'echo "$(pwd)": here', 'x --dir "$(pwd)" y',
     'echo $PWD; ls', 'docker run -v $PWD:/app x', 'docker run -v "$PWD":/app x', 'docker run -v ${PWD}:/app x',
@@ -192,6 +195,9 @@ test('a word that only contains a short name, and pwd as a command, are readable
     'aws_access_key_id=abc x', 'key_id=5 x', 'entity_id=light.desk x', 'device_id=abc x', 'tool --credential-id 5 x',
     '{"bypass":"on","compass":"north","passive":"yes","pass_through":"on"}',
     '{"entity_id":"switch.bypass","device_id":"abc","key_id":"5","access_key_id":"abc","credential_id":"5"}',
+    'OLDPWD=/config ls', 'cd "$OLDPWD" && ls', 'echo "\\nbypass=1"; ls', 'zone_bypass=1 x',
+    ...['bypass', 'compass', 'encompass', 'gyrocompass', 'surpass', 'trespass', 'overpass', 'underpass', 'lowpass', 'highpass', 'bandpass', 'multipass']
+      .flatMap((word) => [`${word} --x 1`, `tool --${word} 1 x`, `{"${word}":"on","b":"c"}`]),
     '{"command":"pwd","description":"where am I"}', '{"commands":["pwd","ls"]}', '{"result":"pass","value":5}', '{"command":"cd $(pwd) && ls"}',
   ]) assert.equal(maskSecrets(line), line);
 });
@@ -385,7 +391,7 @@ test('ambiguous quoting is masked in linear time', () => {
       for (const end of ['', '" :']) maskSecrets(`${start}${part.repeat(200000 / part.length)}${end}`);
     }
   }
-  for (const part of ['token=', 'token=$(', 'token="$(', '"${', 'token=`', '-u "$(', "'token':'\\'a", '"token","', 'token=\\"a\\\\\\"', 'token: \'" ', "$'token=", '"-u" "', 'value=', '# ', '-u "a:', '\\', 'token=[', 'token=[\\', 'pass', 'pass_', 'pwd ', 'pwd=', '$PWD:', '--pass ', 'access_control_', 'credentials_id', '--arg ', 'name="pass" ']) {
+  for (const part of ['token=', 'token=$(', 'token="$(', '"${', 'token=`', '-u "$(', "'token':'\\'a", '"token","', 'token=\\"a\\\\\\"', 'token: \'" ', "$'token=", '"-u" "', 'value=', '# ', '-u "a:', '\\', 'token=[', 'token=[\\', 'pass', 'pass_', 'bypass', 'compass', 'dbpass ', 'pwd ', 'pwd=', '$PWD:', '--pass ', 'access_control_', 'credentials_id', '--arg ', 'name="pass" ']) {
     for (const end of ['', "'", '" x']) maskSecrets(`name=token # don't "say"\n${part.repeat(200000 / part.length)}${end}`);
   }
   for (const start of ['token=[', 'token={"', '"token": \\"', 'token=']) {
